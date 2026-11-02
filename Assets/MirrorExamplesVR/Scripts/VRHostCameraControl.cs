@@ -88,50 +88,28 @@ public class VRHostCameraControl : NetworkBehaviour
     public float lineWidth = 20f;
     public float lineDisplayDuration = 0.9f;
 
-    // Dot cues under evaluation (mask codes 9-12). Dots move by the relative rotation (displayed
-    // operator rotation minus participant head rotation) and use only data the live system has at
-    // display time (DECISIONS.md D-008, D-010). Tunable in the Inspector; SessionMeta logs the values.
-    [Serializable]
-    public class DotCueStyle
-    {
-        public float gain = 0.8f;              // dot speed / relative rotation speed
-        public float alpha = 0.5f;             // base opacity
-        public float sizeUnits = 10f;          // canvas units; the original PointOnly dots use 10
-        public float smoothingSeconds = 0.04f; // EMA time constant of the dot velocity
-    }
-
-    [Serializable]
-    public class DotCueGate
-    {
-        public float onDegPerSec = 20f;        // starting values; tune in the headset
-        public float offDegPerSec = 10f;
-        public float holdSeconds = 0.5f;       // stay below offDegPerSec this long before fading out
-        public float smoothingSeconds = 0.2f;  // EMA of the relative speed seen by the gate only
-        public float fadeInSeconds = 0.15f;
-        public float fadeOutSeconds = 0.3f;
-    }
-
-    [Header("Dot cues under evaluation (mask codes 9-12)")]
-    public DotCueStyle ringStyle = new DotCueStyle { gain = 0.8f, alpha = 0.5f };
+    // PointA and PointB (mask codes 13, 14), the two cues kept after the 2026-10-25 comparison
+    // (DECISIONS.md D-011). Both use only data the live system has at display time (D-008, D-010).
+    // Tunable in the Inspector; SessionMeta logs the values in use.
+    [Header("PointA: PointOnly dots judged per replay step")]
+    // The relative view change over one replay step must reach this speed (20 deg/s = 1.54 deg per
+    // step at 13FPS). Below about 13 deg/s the per-step angle falls under 1 deg, where PointOnly's
+    // 0.8a + 6/a dot step grows as the motion gets slower.
+    public float pointAThresholdDegPerSec = 20f;
+    [Header("PointB: ring lattice moving with the relative rotation")]
+    public float ringGain = 0.8f;              // dot speed / relative rotation speed
+    public float ringSmoothingSeconds = 0.04f; // EMA time constant of the dot velocity
     public float ringSpacingDeg = 16f;
     public float ringInnerDeg = 22f;
     public float ringOuterDeg = 45f;
-    public float ringEdgeFadeDeg = 4f;
-    public DotCueStyle returnStyle = new DotCueStyle { gain = 0.4f, alpha = 1f };
-    public float returnSeconds = 0.75f;
-    public DotCueGate cueGate = new DotCueGate();
-    // The original PointOnly start layout (canvas units), reused by the return-to-origin cue.
-    private static readonly Vector2[] PointOnlyLayout = {
-        new Vector2(-120f, -75f), new Vector2(120f, -75f), new Vector2(-120f, 75f), new Vector2(120f, 75f),
-        new Vector2(-120f, 0f), new Vector2(120f, 0f), new Vector2(0f, -75f), new Vector2(0f, 75f) };
-    private readonly List<Image> cueDots = new List<Image>();
-    private readonly List<Vector2> cueBaseDeg = new List<Vector2>();
-    private int cueLayout = 0;                 // 0 none, 1 ring lattice (A), 2 eight return dots (B)
-    private bool cueStateValid;
-    private Quaternion cuePrevOp, cuePrevPart;
-    private Vector2 cueVelocity, cueOffset;    // deg/s, deg
-    private float cueGateSpeed, cueGateBelow, cueGateAlpha;
-    private bool cueGateOn;
+    private const int PointAMask = 13, PointBMask = 14;
+    private bool pointAStateValid;
+    private Quaternion pointAPrevOp, pointAPrevPart;
+    private readonly List<Image> ringDots = new List<Image>();
+    private readonly List<Vector2> ringBaseDeg = new List<Vector2>();
+    private bool ringStateValid;
+    private Quaternion ringPrevOp, ringPrevPart;
+    private Vector2 ringVelocity, ringOffset;  // deg/s, deg
     // Send the action of main camera to all clients
     private List<Vector3> SyncBoxPositions = new List<Vector3>(30);
     [SyncVar]
@@ -194,11 +172,11 @@ public class VRHostCameraControl : NetworkBehaviour
     private bool localReplayInitialized = false;
 
     // Dropdown index → internal mask code in ApplyMaskLocal switch.
-    // Order: NoMask, SimpleMask, FovOnly, PointOnly, FullMask, then the dot cues under evaluation
-    // (9 PointA_Always, 10 PointA_Gated, 11 PointB_Always, 12 PointB_Gated), appended so the
-    // existing indices keep their meaning.
+    // Order: NoMask, SimpleMask, FovOnly, PointOnly, FullMask, then PointA (13) and PointB (14),
+    // appended so the existing indices keep their meaning. Codes 9-12 were the removed evaluation
+    // cues; they are not reused, so older test logs stay unambiguous.
     // Keep legacy codes 1..4 reachable: re-add an entry here to surface them again.
-    private readonly int[] dropdownToMaskCode = new int[] { 0, 6, 8, 7, 5, 9, 10, 11, 12 };
+    private readonly int[] dropdownToMaskCode = new int[] { 0, 6, 8, 7, 5, PointAMask, PointBMask };
 
     // Translation from the recorded/main-camera world position to the Sub Camera's
     // position inside the duplicate ("similar") room used for the peripheral view.
@@ -362,10 +340,8 @@ public class VRHostCameraControl : NetworkBehaviour
         return dropdownToMaskCode[idx];
     }
 
-    private static bool IsDotCueMask(int code) { return code >= 9 && code <= 12; }
-
     // Masks that place the Sub Camera at the operator position (its rotation follows the participant).
-    private static bool UsesSubCamera(int code) { return code == 8 || code == 7 || code == 5 || IsDotCueMask(code); }
+    private static bool UsesSubCamera(int code) { return code == 8 || code == 7 || code == 5 || code == PointAMask || code == PointBMask; }
 
     private void InitClientLikePlayback()
     {
@@ -677,6 +653,8 @@ public class VRHostCameraControl : NetworkBehaviour
                         {
                             SetMainCameraTrackedPose(true);
                             OnLocalReplayEnded(true);
+                            // Stop here: the dot updates below would redraw dots on the black end screen.
+                            return;
                         }
                     }
                 }else{
@@ -753,6 +731,8 @@ public class VRHostCameraControl : NetworkBehaviour
                     //lines.ForEach(img => Destroy(img.gameObject));
                     //lines.Clear();
                 }
+                // PointA is judged once per replay step, after the reset above.
+                if (masktype == PointAMask) { UpdatePointA(); }
                 Countfps();       
             }
             if(Time.time >= nextCenterTime){
@@ -770,8 +750,8 @@ public class VRHostCameraControl : NetworkBehaviour
                     ChangetheDotPosition();
                 }
             }
-            // Dot cues under evaluation update every rendered frame (no 1/60 s call gate).
-            if (IsDotCueMask(masktype)) { UpdateDotCues(Time.deltaTime); }
+            // The PointB ring moves every rendered frame (no 1/60 s call gate).
+            if (masktype == PointBMask) { UpdateRing(Time.deltaTime); }
         }          
     }
     public void SavePaPosData(List<Vector3> data, string path)
@@ -818,7 +798,8 @@ public class VRHostCameraControl : NetworkBehaviour
         public string maskDropdownLabel;
         public int maskCode;
         public string maskName;
-        public DotCueLog dotCue;        // settings of the evaluation dot cue in use; null for other masks
+        public PointALog pointA;        // PointA settings; null for other masks
+        public PointBLog pointB;        // PointB settings; null for other masks
 
         public string appVersion;
         public string unityVersion;
@@ -827,14 +808,16 @@ public class VRHostCameraControl : NetworkBehaviour
     }
 
     [Serializable]
-    private class DotCueLog
+    private class PointALog
     {
-        public string layout;           // "ring" (A) or "return" (B)
-        public bool gated;
-        public DotCueStyle style;
-        public float ringSpacingDeg, ringInnerDeg, ringOuterDeg, ringEdgeFadeDeg;
-        public float returnSeconds;
-        public DotCueGate gate;         // null when the dots are always shown
+        public float thresholdDegPerSec;
+        public float thresholdDegPerStep;   // the angle each replay step is compared with
+    }
+
+    [Serializable]
+    private class PointBLog
+    {
+        public float gain, smoothingSeconds, spacingDeg, innerDeg, outerDeg;
     }
 
     // Internal mask code -> human-readable name. Codes are the values stored in `masktype`
@@ -852,10 +835,8 @@ public class VRHostCameraControl : NetworkBehaviour
             case 6: return "SimpleMask";
             case 7: return "PointOnly";
             case 8: return "FovOnly";
-            case 9: return "PointA_Always";
-            case 10: return "PointA_Gated";
-            case 11: return "PointB_Always";
-            case 12: return "PointB_Gated";
+            case PointAMask: return "PointA";
+            case PointBMask: return "PointB";
             default: return "Unknown(" + code + ")";
         }
     }
@@ -915,7 +896,12 @@ public class VRHostCameraControl : NetworkBehaviour
                 maskDropdownLabel = DropdownLabel(mask),
                 maskCode = masktype,
                 maskName = MaskCodeToName(masktype),
-                dotCue = IsDotCueMask(masktype) ? BuildDotCueLog() : null,
+                pointA = masktype == PointAMask ? new PointALog {
+                    thresholdDegPerSec = pointAThresholdDegPerSec,
+                    thresholdDegPerStep = pointAThresholdDegPerSec * frameRateInterval } : null,
+                pointB = masktype == PointBMask ? new PointBLog {
+                    gain = ringGain, smoothingSeconds = ringSmoothingSeconds,
+                    spacingDeg = ringSpacingDeg, innerDeg = ringInnerDeg, outerDeg = ringOuterDeg } : null,
 
                 appVersion = Application.version,
                 unityVersion = Application.unityVersion,
@@ -1168,7 +1154,54 @@ public class VRHostCameraControl : NetworkBehaviour
         lines.Remove(lineRenderer);
         Destroy(lineRenderer.gameObject);
     }
-    // ----- Dot cues under evaluation (mask codes 9-12) -----
+    // ----- PointA (mask code 13) -----
+
+    // PointOnly's eight dots, step formula and 1.5 s reset (ChangetheDotPosition), but judged over one
+    // replay step against an angular speed, so the operator's and the participant's rotation count
+    // alike at any render rate (DECISIONS.md D-011).
+    private void UpdatePointA()
+    {
+        if (subcamera == null) { return; }
+        Quaternion op = TempRotation, part = subcamera.transform.rotation;
+        if (!pointAStateValid) { pointAPrevOp = op; pointAPrevPart = part; pointAStateValid = true; return; }
+        float angle;
+        float direction = RelativeStepDirection(pointAPrevOp, op, pointAPrevPart, part, out angle);
+        pointAPrevOp = op;
+        pointAPrevPart = part;
+        if (angle <= 0f || angle < pointAThresholdDegPerSec * frameRateInterval) { return; }
+        Vector3 plus = CalculateEndPointToPlus(direction, angle * 0.8f + 6 / angle);
+        for (int i = 0; i < sizeOfPoints; i++)
+        {
+            ends[i] = new Vector3(starts[i].x + plus.x, starts[i].y + plus.y, starts[i].z);
+        }
+        DrawDotInMask();
+        for (int i = 0; i < sizeOfPoints; i++)
+        {
+            starts[i] = ends[i];
+        }
+    }
+
+    // Canvas direction (deg, 0 = right, 90 = up) and size (deg) of the relative view change,
+    // combined exactly as in ChangetheDotPosition.
+    public static float RelativeStepDirection(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part, out float angleDeg)
+    {
+        Quaternion partDelta = Quaternion.Inverse(prevPart) * part;
+        Quaternion opDelta = Quaternion.Inverse(prevOp) * op;
+        angleDeg = Vector3.Angle(partDelta * Vector3.forward, opDelta * Vector3.forward);
+        Vector3 f = Quaternion.Inverse(partDelta) * opDelta * Vector3.forward;
+        f.z = 0;
+        f.Normalize();
+        return Mathf.Atan2(f.y, f.x) * Mathf.Rad2Deg;
+    }
+
+    // Removes the PointOnly / PointA / FullMask dots.
+    private void ClearPointDots()
+    {
+        lines.ForEach(img => Destroy(img.gameObject));
+        lines.Clear();
+    }
+
+    // ----- PointB (mask code 14) -----
 
     // Per-frame relative view-direction change in degrees (x right, y up): the displayed operator
     // rotation change against the participant's head rotation change, combined as in ChangetheDotPosition.
@@ -1185,19 +1218,6 @@ public class VRHostCameraControl : NetworkBehaviour
         return tau > 0f ? current + (target - current) * (1f - Mathf.Exp(-dt / tau)) : target;
     }
 
-    // One step of the on/off gate (hysteresis plus hold); returns the new fade alpha in 0..1.
-    public static float StepGate(ref bool on, ref float below, float speed, float alpha, float dt, DotCueGate g)
-    {
-        if (!on && speed >= g.onDegPerSec) { on = true; below = 0f; }
-        else if (on)
-        {
-            below = speed < g.offDegPerSec ? below + dt : 0f;
-            if (below >= g.holdSeconds) { on = false; }
-        }
-        return on ? Mathf.Min(1f, alpha + dt / Mathf.Max(g.fadeInSeconds, 0.001f))
-                  : Mathf.Max(0f, alpha - dt / Mathf.Max(g.fadeOutSeconds, 0.001f));
-    }
-
     // Canvas units of Image_Mask1 per unit of tan(angle), so dots sit at true visual angles.
     private float CueUnitsPerTan()
     {
@@ -1208,149 +1228,84 @@ public class VRHostCameraControl : NetworkBehaviour
         return (d > 0f && unit > 0f) ? d / unit : 0f;
     }
 
-    private void BuildDotCues(int layout)
+    // Hexagonal lattice reaching one period past the ring, so the shifted lattice always covers it.
+    // Rebuilt on every show, so Inspector changes apply from the next playback.
+    private void BuildRing()
     {
-        foreach (var img in cueDots) { if (img != null) { Destroy(img.gameObject); } }
-        cueDots.Clear();
-        cueBaseDeg.Clear();
-        cueLayout = layout;
+        foreach (var img in ringDots) { if (img != null) { Destroy(img.gameObject); } }
+        ringDots.Clear();
+        ringBaseDeg.Clear();
         if (Image_Mask1 == null || DotImagePrefab == null) { return; }
-        if (layout == 1)
+        float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
+        float reach = ringOuterDeg + s + 2f * rowH;
+        int nx = Mathf.CeilToInt(reach / s) + 1, ny = Mathf.CeilToInt(reach / rowH) + 1;
+        for (int j = -ny; j <= ny; j++)
         {
-            // Hexagonal lattice reaching one period past the ring, so the shifted lattice always covers it.
-            float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
-            float reach = ringOuterDeg + s + 2f * rowH;
-            int nx = Mathf.CeilToInt(reach / s) + 1, ny = Mathf.CeilToInt(reach / rowH) + 1;
-            for (int j = -ny; j <= ny; j++)
+            for (int i = -nx; i <= nx; i++)
             {
-                for (int i = -nx; i <= nx; i++)
-                {
-                    var p = new Vector2(i * s + ((j & 1) != 0 ? 0.5f * s : 0f), j * rowH);
-                    if (p.magnitude <= reach) { cueBaseDeg.Add(p); }
-                }
+                var p = new Vector2(i * s + ((j & 1) != 0 ? 0.5f * s : 0f), j * rowH);
+                if (p.magnitude <= reach) { ringBaseDeg.Add(p); }
             }
         }
-        else
-        {
-            float k = CueUnitsPerTan();
-            foreach (var p in PointOnlyLayout)
-            {
-                cueBaseDeg.Add(k > 0f ? new Vector2(Mathf.Atan(p.x / k), Mathf.Atan(p.y / k)) * Mathf.Rad2Deg : Vector2.zero);
-            }
-        }
-        for (int i = 0; i < cueBaseDeg.Count; i++)
+        for (int i = 0; i < ringBaseDeg.Count; i++)
         {
             Image dot = Instantiate(DotImagePrefab);
             dot.transform.SetParent(Image_Mask1.transform, false);
+            dot.rectTransform.sizeDelta = new Vector2(10f, 10f);   // same size as the PointOnly dots
             dot.enabled = false;
-            cueDots.Add(dot);
+            ringDots.Add(dot);
         }
     }
 
-    private void ShowDotCues(int code)
+    private void ShowRing()
     {
-        int layout = (code == 9 || code == 10) ? 1 : 2;
-        if (layout != cueLayout || cueDots.Count == 0) { BuildDotCues(layout); }
-        // Legacy PointOnly dots share the Image_Mask1 parent; clear them so only one style shows.
-        lines.ForEach(img => Destroy(img.gameObject));
-        lines.Clear();
-        cueStateValid = false;
-        cueVelocity = Vector2.zero;
-        cueOffset = Vector2.zero;
-        cueGateSpeed = 0f;
-        cueGateBelow = 0f;
-        cueGateOn = false;
-        cueGateAlpha = (code == 10 || code == 12) ? 0f : 1f;
-        LayoutDotCues();
+        BuildRing();
+        ringStateValid = false;
+        ringVelocity = Vector2.zero;
+        ringOffset = Vector2.zero;
+        LayoutRing();
     }
 
-    private void HideDotCues()
+    private void HideRing()
     {
-        foreach (var img in cueDots) { if (img != null) { img.enabled = false; } }
+        foreach (var img in ringDots) { if (img != null) { img.enabled = false; } }
     }
 
-    private void UpdateDotCues(float dt)
+    private void UpdateRing(float dt)
     {
-        if (dt <= 0f || subcamera == null || cueLayout == 0) { return; }
+        if (dt <= 0f || subcamera == null || ringDots.Count == 0) { return; }
         Quaternion op = TempRotation, part = subcamera.transform.rotation;
-        if (!cueStateValid) { cuePrevOp = op; cuePrevPart = part; cueStateValid = true; }
-        Vector2 relVel = RelativeViewDeltaDeg(cuePrevOp, op, cuePrevPart, part) / dt;
-        cuePrevOp = op;
-        cuePrevPart = part;
-        bool ring = cueLayout == 1;
-        DotCueStyle style = ring ? ringStyle : returnStyle;
-        cueVelocity = SmoothToward(cueVelocity, relVel * style.gain, dt, style.smoothingSeconds);
-        if (ring)
-        {
-            float s = Mathf.Max(ringSpacingDeg, 1f);
-            cueOffset += cueVelocity * dt;
-            cueOffset = new Vector2(Mathf.Repeat(cueOffset.x, s), Mathf.Repeat(cueOffset.y, 2f * s * 0.8660254f));
-        }
-        else
-        {
-            cueOffset += (cueVelocity - cueOffset / Mathf.Max(returnSeconds, 0.01f)) * dt;
-        }
-        if (masktype == 10 || masktype == 12)
-        {
-            cueGateSpeed += (relVel.magnitude - cueGateSpeed) * (1f - Mathf.Exp(-dt / Mathf.Max(cueGate.smoothingSeconds, 0.001f)));
-            cueGateAlpha = StepGate(ref cueGateOn, ref cueGateBelow, cueGateSpeed, cueGateAlpha, dt, cueGate);
-            // Fully hidden: return to the base layout so the next appearance starts there.
-            if (cueGateAlpha <= 0f) { cueOffset = Vector2.zero; }
-        }
-        LayoutDotCues();
+        if (!ringStateValid) { ringPrevOp = op; ringPrevPart = part; ringStateValid = true; }
+        Vector2 relVel = RelativeViewDeltaDeg(ringPrevOp, op, ringPrevPart, part) / dt;
+        ringPrevOp = op;
+        ringPrevPart = part;
+        ringVelocity = SmoothToward(ringVelocity, relVel * ringGain, dt, ringSmoothingSeconds);
+        float s = Mathf.Max(ringSpacingDeg, 1f);
+        ringOffset += ringVelocity * dt;
+        ringOffset = new Vector2(Mathf.Repeat(ringOffset.x, s), Mathf.Repeat(ringOffset.y, 2f * s * 0.8660254f));
+        LayoutRing();
     }
 
-    private void LayoutDotCues()
+    // Dots inside the ring are shown and the rest hidden; their opacity never changes (DECISIONS.md D-011).
+    private void LayoutRing()
     {
         float k = CueUnitsPerTan();
-        if (k <= 0f || cueDots.Count != cueBaseDeg.Count) { return; }
-        bool ring = cueLayout == 1;
-        DotCueStyle style = ring ? ringStyle : returnStyle;
-        Vector2 shift = cueOffset;
-        if (ring)
+        if (k <= 0f || ringDots.Count != ringBaseDeg.Count) { return; }
+        float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
+        Vector2 shift = new Vector2(Mathf.Repeat(ringOffset.x + 0.5f * s, s) - 0.5f * s,
+                                    Mathf.Repeat(ringOffset.y + rowH, 2f * rowH) - rowH);
+        for (int i = 0; i < ringDots.Count; i++)
         {
-            float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
-            shift = new Vector2(Mathf.Repeat(cueOffset.x + 0.5f * s, s) - 0.5f * s,
-                                Mathf.Repeat(cueOffset.y + rowH, 2f * rowH) - rowH);
-        }
-        float fade = Mathf.Max(ringEdgeFadeDeg, 0.01f);
-        for (int i = 0; i < cueDots.Count; i++)
-        {
-            Image img = cueDots[i];
+            Image img = ringDots[i];
             if (img == null) { continue; }
-            Vector2 a = cueBaseDeg[i] + shift;
-            float w = 1f;
-            if (ring)
+            Vector2 a = ringBaseDeg[i] + shift;
+            float r = a.magnitude;
+            img.enabled = r >= ringInnerDeg && r <= ringOuterDeg;
+            if (img.enabled)
             {
-                float r = a.magnitude;
-                w = Mathf.Clamp01((r - ringInnerDeg) / fade) * Mathf.Clamp01((ringOuterDeg - r) / fade);
+                img.rectTransform.localPosition = new Vector3(Mathf.Tan(a.x * Mathf.Deg2Rad) * k, Mathf.Tan(a.y * Mathf.Deg2Rad) * k, -2f);
             }
-            float alpha = style.alpha * cueGateAlpha * w;
-            img.enabled = alpha > 0.001f && Mathf.Abs(a.x) < 80f && Mathf.Abs(a.y) < 80f;
-            if (!img.enabled) { continue; }
-            img.rectTransform.localPosition = new Vector3(Mathf.Tan(a.x * Mathf.Deg2Rad) * k, Mathf.Tan(a.y * Mathf.Deg2Rad) * k, -2f);
-            img.rectTransform.sizeDelta = new Vector2(style.sizeUnits, style.sizeUnits);
-            Color c = img.color;
-            c.a = alpha;
-            img.color = c;
         }
-    }
-
-    private DotCueLog BuildDotCueLog()
-    {
-        bool ring = masktype == 9 || masktype == 10, gated = masktype == 10 || masktype == 12;
-        return new DotCueLog
-        {
-            layout = ring ? "ring" : "return",
-            gated = gated,
-            style = ring ? ringStyle : returnStyle,
-            ringSpacingDeg = ringSpacingDeg,
-            ringInnerDeg = ringInnerDeg,
-            ringOuterDeg = ringOuterDeg,
-            ringEdgeFadeDeg = ringEdgeFadeDeg,
-            returnSeconds = returnSeconds,
-            gate = gated ? cueGate : null
-        };
     }
 
     void DropdownValueChanged(TMP_Dropdown change)
@@ -1427,8 +1382,8 @@ public class VRHostCameraControl : NetworkBehaviour
         // to look at while being asked to remove the HMD. Tied to the same condition as the
         // end text; cleared again when playback restarts (PlaytheRecord).
         if (showCompletedMessage && endBlackMask != null) { endBlackMask.SetActive(true); }
-        // Keep the evaluation dot cues off the black end screen; PlaytheRecord shows them again.
-        if (showCompletedMessage) { HideDotCues(); }
+        // Keep every dot off the black end screen; PlaytheRecord shows the cue again.
+        if (showCompletedMessage) { HideRing(); ClearPointDots(); }
     }
 
     // Play the record
@@ -1474,8 +1429,9 @@ public class VRHostCameraControl : NetworkBehaviour
             EnsureReplayTargetsActive();
             // Playback owns the maincamera transform; let JSON drive it without HMD fighting it.
             SetMainCameraTrackedPose(false);
-            // Start the evaluation dot cues from their base layout with no motion history.
-            if (IsDotCueMask(masktype)) { ShowDotCues(masktype); }
+            // Start PointA / PointB with no motion history (PointB also from its base layout).
+            if (masktype == PointAMask) { pointAStateValid = false; }
+            if (masktype == PointBMask) { ShowRing(); }
         }
         else
         {
@@ -1552,11 +1508,12 @@ public class VRHostCameraControl : NetworkBehaviour
         // Reset maincamera bg to the captured default; case 6 overrides to black so SimpleMask's
         // periphery beyond Image_Mask1's quad shows black instead of the default blue clear color.
         if (mainCameraBgCaptured) { SetMainCameraBgColor(mainCameraDefaultBgColor); }
-        // The evaluation dot cues stay hidden unless one of their masks is selected (shown below).
-        if (!IsDotCueMask(type)) { HideDotCues(); }
+        // The PointB ring stays hidden unless PointB is selected (shown below).
+        if (type != PointBMask) { HideRing(); }
 
         // ----- Cases below are ordered to match the MaskSelect dropdown (see dropdownToMaskCode).
-        // ----- Dropdown order: NoMask(0) → SimpleMask(6) → FovOnly(8) → PointOnly(7) → FullMask(5).
+        // ----- Dropdown order: NoMask(0) → SimpleMask(6) → FovOnly(8) → PointOnly(7) → FullMask(5)
+        // ----- → PointA(13) → PointB(14).
         // ----- Legacy cases 1..4 are kept at the bottom — unreachable via the current dropdown
         // ----- but preserved for future reuse / experiments.
         switch(type){
@@ -1596,12 +1553,10 @@ public class VRHostCameraControl : NetworkBehaviour
                 SetImageMask1State(true, originalImageMask1Material);
                 break;
             // Dropdown index 3 — PointOnly: same dot system as FullMask, but no center ellipse and no FOV shrink.
-            // Dropdown indices 5-8 — dot cues under evaluation: same camera and mask setup as PointOnly.
+            // Dropdown indices 5, 6 — PointA, PointB: same camera and mask setup as PointOnly.
             case 7:
-            case 9:
-            case 10:
-            case 11:
-            case 12:
+            case PointAMask:
+            case PointBMask:
                 panel.GetComponent<Volume>().enabled = false;
                 panel.GetComponent<UnityEngine.UI.Image>().enabled = false;
                 SetCameraToLimitFov(false);
@@ -1612,7 +1567,10 @@ public class VRHostCameraControl : NetworkBehaviour
                 // Hide the central ellipse but keep the GameObject active so dot Images parented
                 // under it still render. Restore material so next swap to SimpleMask is clean.
                 SetImageMask1State(false, originalImageMask1Material);
-                if (IsDotCueMask(type)) { ShowDotCues(type); }
+                // Start from a clean canvas: no dots left over from another mask.
+                ClearPointDots();
+                if (type == PointAMask) { pointAStateValid = false; }
+                if (type == PointBMask) { ShowRing(); }
                 break;
             // Dropdown index 4 — FullMask: original mask 5 (LimitFov3) — central ellipse + dots + FOV shrink.
             case 5:

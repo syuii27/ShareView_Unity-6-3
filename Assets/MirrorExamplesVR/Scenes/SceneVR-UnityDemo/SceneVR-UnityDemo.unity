@@ -39331,28 +39331,12 @@ MonoBehaviour:
   lineMaterial: {fileID: 0}
   lineWidth: 0.1
   lineDisplayDuration: 1
-  ringStyle:
-    gain: 0.8
-    alpha: 0.5
-    sizeUnits: 10
-    smoothingSeconds: 0.04
+  pointAThresholdDegPerSec: 20
+  ringGain: 0.8
+  ringSmoothingSeconds: 0.04
   ringSpacingDeg: 16
   ringInnerDeg: 22
   ringOuterDeg: 45
-  ringEdgeFadeDeg: 4
-  returnStyle:
-    gain: 0.4
-    alpha: 1
-    sizeUnits: 10
-    smoothingSeconds: 0.04
-  returnSeconds: 0.75
-  cueGate:
-    onDegPerSec: 20
-    offDegPerSec: 10
-    holdSeconds: 0.5
-    smoothingSeconds: 0.2
-    fadeInSeconds: 0.15
-    fadeOutSeconds: 0.3
   localReplayMode: 0
 --- !u!114 &1634294348
 MonoBehaviour:
@@ -48840,16 +48824,10 @@ MonoBehaviour:
     - m_Text: FullMask
       m_Image: {fileID: 0}
       m_Color: {r: 1, g: 1, b: 1, a: 1}
-    - m_Text: PointA Always
+    - m_Text: PointA
       m_Image: {fileID: 0}
       m_Color: {r: 1, g: 1, b: 1, a: 1}
-    - m_Text: PointA Gated
-      m_Image: {fileID: 0}
-      m_Color: {r: 1, g: 1, b: 1, a: 1}
-    - m_Text: PointB Always
-      m_Image: {fileID: 0}
-      m_Color: {r: 1, g: 1, b: 1, a: 1}
-    - m_Text: PointB Gated
+    - m_Text: PointB
       m_Image: {fileID: 0}
       m_Color: {r: 1, g: 1, b: 1, a: 1}
   m_OnValueChanged:
@@ -65270,28 +65248,12 @@ MonoBehaviour:
   lineMaterial: {fileID: 0}
   lineWidth: 0.1
   lineDisplayDuration: 1
-  ringStyle:
-    gain: 0.8
-    alpha: 0.5
-    sizeUnits: 10
-    smoothingSeconds: 0.04
+  pointAThresholdDegPerSec: 20
+  ringGain: 0.8
+  ringSmoothingSeconds: 0.04
   ringSpacingDeg: 16
   ringInnerDeg: 22
   ringOuterDeg: 45
-  ringEdgeFadeDeg: 4
-  returnStyle:
-    gain: 0.4
-    alpha: 1
-    sizeUnits: 10
-    smoothingSeconds: 0.04
-  returnSeconds: 0.75
-  cueGate:
-    onDegPerSec: 20
-    offDegPerSec: 10
-    holdSeconds: 0.5
-    smoothingSeconds: 0.2
-    fadeInSeconds: 0.15
-    fadeOutSeconds: 0.3
   localReplayMode: 0
 --- !u!114 &6559198439968760676
 MonoBehaviour:

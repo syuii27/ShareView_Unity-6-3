@@ -26,13 +26,14 @@ unity command diagnostics get_performance：帧时间（CPU、GPU、主线程）
 未验证：test list 与 test run（项目目前没有测试）。
 
 ## 用 eval 驱动 Local Replay
-以下做法于 2026-10-24 跑通，都是 Play 模式内的临时操作，退出 Play 模式后场景未被标记为已修改。
+以下做法于 2026-10-24 跑通，都是 Play 模式内的临时操作，退出 Play 模式后磁盘上的场景文件不变。2026-11-02 起（右手柄在场景中启用之后），退出 Play 时编辑器会把右手柄射线的 LineRenderer 与几块 Canvas 标为已修改，值为运行时设置的，不要保存；是否由右手柄引起未核对。
 进入回放：在 Play 模式中调用场景里 VRCanvasHUD 的 ButtonLocalReplay()，约 1 秒后完成初始化。
 主实例：VRCanvasHUD 的 hostCamera 字段就是回放使用的 VRHostCameraControl。
-切换遮罩：VRHostCameraControl 的私有字段 mask（TMP_Dropdown），value 为 0 到 8，依次对应 masktype 0、6、8、7、5、9、10、11、12（NoMask、SimpleMask、FovOnly、PointOnly、FullMask、PointA_Always、PointA_Gated、PointB_Always、PointB_Gated）；设置 value 会触发与界面操作相同的处理，播放中下拉框隐藏时也有效（2026-10-24 核对）。
+切换遮罩：VRHostCameraControl 的私有字段 mask（TMP_Dropdown），value 为 0 到 6，依次对应 masktype 0、6、8、7、5、13、14（NoMask、SimpleMask、FovOnly、PointOnly、FullMask、PointA、PointB）；设置 value 会触发与界面操作相同的处理，播放中下拉框隐藏时也有效（2026-10-24 核对，2026-11-02 改为 7 项后复核）。
 切换帧率：VRHostCameraControl 的私有字段 dropdownfps（TMP_Dropdown），value 0 到 5 依次为 3、5、15、25、35、13FPS，Local Replay 默认为 5；设置 value 会触发与界面操作相同的处理（2026-10-24 核对）。
 播放与进度：调用 PlaytheRecord() 播放下拉框所选记录；IsReplayPlaying 表示是否在播，私有字段 index 为当前帧号，masktype 与 recordtype 为当前遮罩与记录。
 数据：ServerActionRecording 的 NumOfRecords() 与 Numofactions(记录号) 给出记录数与帧数，两段录制的帧数与回放时长见 docs/architecture.md 的数据路径。播完在 ObserverLogs 生成四个文件，SessionMeta 中 sampleCount 与 recordedFrameCount 相等。
+逐帧取样（2026-11-02 跑通）：在 eval 中定义迭代器本地函数，交给 hostCamera.StartCoroutine，协程每帧读取私有字段，结束时用 System.AppDomain.CurrentDomain.SetData 存下结果，之后的 eval 用 GetData 读取。播放中把私有字段 index 设为帧数减 3，回放会在 3 步内正常结束，用于检查结束画面；这样写出的日志样本数少于帧数，只作测试产物。
 runtime simulate_key 返回成功，但应用没有反应。项目的 Input System 设置 editorInputBehaviorInPlayMode 为 PointersAndKeyboardsRespectGameViewFocus，推断是 Game 视图没有焦点时键盘输入不送进游戏（未在 Game 视图有焦点时复测）。驱动流程用上面的方法调用，不用模拟按键。
 
 ## 注意
