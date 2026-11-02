@@ -39331,6 +39331,28 @@ MonoBehaviour:
   lineMaterial: {fileID: 0}
   lineWidth: 0.1
   lineDisplayDuration: 1
+  ringStyle:
+    gain: 0.8
+    alpha: 0.5
+    sizeUnits: 10
+    smoothingSeconds: 0.04
+  ringSpacingDeg: 16
+  ringInnerDeg: 22
+  ringOuterDeg: 45
+  ringEdgeFadeDeg: 4
+  returnStyle:
+    gain: 0.4
+    alpha: 1
+    sizeUnits: 10
+    smoothingSeconds: 0.04
+  returnSeconds: 0.75
+  cueGate:
+    onDegPerSec: 20
+    offDegPerSec: 10
+    holdSeconds: 0.5
+    smoothingSeconds: 0.2
+    fadeInSeconds: 0.15
+    fadeOutSeconds: 0.3
   localReplayMode: 0
 --- !u!114 &1634294348
 MonoBehaviour:
@@ -40826,7 +40848,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 9014170783705847997, guid: 895f6f3c2d334633b5800312285058d2, type: 3}
       propertyPath: m_IsActive
-      value: 0
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 9014170783809206330, guid: 895f6f3c2d334633b5800312285058d2, type: 3}
       propertyPath: m_HDR
@@ -65248,6 +65270,28 @@ MonoBehaviour:
   lineMaterial: {fileID: 0}
   lineWidth: 0.1
   lineDisplayDuration: 1
+  ringStyle:
+    gain: 0.8
+    alpha: 0.5
+    sizeUnits: 10
+    smoothingSeconds: 0.04
+  ringSpacingDeg: 16
+  ringInnerDeg: 22
+  ringOuterDeg: 45
+  ringEdgeFadeDeg: 4
+  returnStyle:
+    gain: 0.4
+    alpha: 1
+    sizeUnits: 10
+    smoothingSeconds: 0.04
+  returnSeconds: 0.75
+  cueGate:
+    onDegPerSec: 20
+    offDegPerSec: 10
+    holdSeconds: 0.5
+    smoothingSeconds: 0.2
+    fadeInSeconds: 0.15
+    fadeOutSeconds: 0.3
   localReplayMode: 0
 --- !u!114 &6559198439968760676
 MonoBehaviour:
