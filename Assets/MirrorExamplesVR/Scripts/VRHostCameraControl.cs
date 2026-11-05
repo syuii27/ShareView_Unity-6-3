@@ -37,12 +37,10 @@ public class VRHostCameraControl : NetworkBehaviour
     public GameObject RightHand;
     public GameObject Mark;
     public GameObject Box15;
-    // Center-screen "playback completed" panel; assigned in scene, child of main Canvas.
     public GameObject replayCompletedText;
-    // Full-view black overlay shown alongside the end text so the observer can't keep
-    // looking at the shelf after a replay ends; child of main Canvas, inactive at start.
+    // Hides the scene after a replay, so the observer has nothing left to look at.
     public GameObject endBlackMask;
-    // Captured at the start of each playback so subsequent restores honor the user's pre-playback layout.
+    // Captured at playback start; the end of playback restores them.
     private bool leftHandActiveBeforePlay;
     private bool rightHandActiveBeforePlay;
     private bool replayHudHiddenForPlay;
@@ -52,7 +50,7 @@ public class VRHostCameraControl : NetworkBehaviour
     public TMP_Text fpsText;
     [Header("Local Replay defaults")]
     // Per-build defaults applied when entering local replay (see InitLocalReplay).
-    public int defaultReplayFpsDropdownIndex = 5;   // fps dropdown index 5 = "13FPS" (DECISIONS.md D-009)
+    public int defaultReplayFpsDropdownIndex = 5;   // index 5 = "13FPS"
     public int defaultReplayMaskDropdownIndex = 0;  // mask dropdown: 0=NoMask, 3=PointOnly (set per build)
     private TMP_Dropdown mask;
     private TMP_Dropdown record;
@@ -73,7 +71,6 @@ public class VRHostCameraControl : NetworkBehaviour
     private int index = 0;
     // Check the condition of the record selected
     private bool play = false;
-    // Read-only view of playback state so the HUD can gate the A-button recenter while playing.
     public bool IsReplayPlaying => play;
     private static int sizeOfPoints = 8;
     private List<Vector3> starts = new List<Vector3>(sizeOfPoints);
@@ -88,8 +85,7 @@ public class VRHostCameraControl : NetworkBehaviour
     public float lineWidth = 20f;
     public float lineDisplayDuration = 0.9f;
 
-    // PointA and PointB (mask codes 13, 14), the two cues kept after the 2026-10-25 comparison
-    // (DECISIONS.md D-011). Both use only data the live system has at display time (D-008, D-010).
+    // PointA and PointB (mask codes 13, 14) use only data the live system has at display time.
     // Tunable in the Inspector; SessionMeta logs the values in use.
     [Header("PointA: PointOnly dots judged per replay step")]
     // The relative view change over one replay step must reach this speed (20 deg/s = 1.54 deg per
@@ -128,13 +124,10 @@ public class VRHostCameraControl : NetworkBehaviour
 
     private List<Vector3> participantspos;
     private List<Quaternion> participantsrot;
-    // Replay-step frame index for each observer sample (local replay only). Lets the saved
-    // observer log align 1:1 with the recorded frames offline, independent of fps step.
+    // Recorded frame index of each observer sample (local replay only), the offline alignment key.
     private List<int> participantsframe;
-    // Wall-clock start of the current local-replay playback; paired with save time for duration.
     private DateTime replayStartUtc;
-    // Render-frame count at playback start; (Time.frameCount - this) / duration = average render fps,
-    // which sets the quantization granularity for replay stepping (logged in SessionMeta).
+    // (Time.frameCount - this) / duration gives actualRenderFps in SessionMeta.
     private int replayStartFrameCount;
     private Quaternion syncedRotation;
 
@@ -171,15 +164,12 @@ public class VRHostCameraControl : NetworkBehaviour
     private bool hostUiInitialized = false;
     private bool localReplayInitialized = false;
 
-    // Dropdown index → internal mask code in ApplyMaskLocal switch.
-    // Order: NoMask, SimpleMask, FovOnly, PointOnly, FullMask, then PointA (13) and PointB (14),
-    // appended so the existing indices keep their meaning. Codes 9-12 were the removed evaluation
-    // cues; they are not reused, so older test logs stay unambiguous.
-    // Keep legacy codes 1..4 reachable: re-add an entry here to surface them again.
+    // Dropdown index -> mask code. New options are appended, so logged indices keep their meaning.
+    // Codes 9-12 were removed cues and are not reused, so older logs stay unambiguous.
+    // Legacy codes 1-4 stay in ApplyMaskLocal but are unreachable from the dropdown.
     private readonly int[] dropdownToMaskCode = new int[] { 0, 6, 8, 7, 5, PointAMask, PointBMask };
 
-    // Translation from the recorded/main-camera world position to the Sub Camera's
-    // position inside the duplicate ("similar") room used for the peripheral view.
+    // From the recorded position to the Sub Camera's position in the duplicate room.
     private static readonly Vector3 SubCameraRoomOffset = new Vector3(6.5f, 0f, 42f);
 
 
@@ -239,12 +229,9 @@ public class VRHostCameraControl : NetworkBehaviour
         }
     }
 
-    // RawImage.material does NOT auto-instance like Renderer.material — it returns the shared
-    // .mat asset directly. ChangetheCenterSize calls SetFloat on these two materials every
-    // frame in masktype 5/8, which would otherwise serialize residual _RadiusX/_RadiusY drift
-    // back to LimFov3.mat / WhiteCircle.mat on disk after every Play session.
-    // The cached originalImageMask1Material is also the material ApplyMaskLocal restores when
-    // swapping out of SimpleMask, so cloning that one reference covers all swap paths.
+    // RawImage.material returns the shared .mat asset, unlike Renderer.material. ChangetheCenterSize
+    // sets floats on these two, which would otherwise be saved to LimFov3.mat and WhiteCircle.mat.
+    // ApplyMaskLocal restores originalImageMask1Material, so this one clone covers every swap.
     private void EnsureRuntimeMaskMaterials()
     {
         if (Image_Mask1 != null && originalImageMask1Material == null)
@@ -322,8 +309,7 @@ public class VRHostCameraControl : NetworkBehaviour
             if (localReplayMode)
             {
                 ApplyMaskLocal(code);
-                // ApplyMaskLocal -> SetCameraToLimitFov(false) disables main TPD for
-                // mask 0/1/2/4/5. In idle state we need it back so the user can look around.
+                // SetCameraToLimitFov(false) disables the main TrackedPoseDriver; idle needs it to look around.
                 if (!play) { SetMainCameraTrackedPose(true); }
             }
             else
@@ -378,21 +364,17 @@ public class VRHostCameraControl : NetworkBehaviour
         localReplayMode = true;
         EnsureReplayTargetsActive();
         InitClientLikePlayback();
-        // Idle state in local replay should let HMD drive the view; InitClientLikePlayback
-        // disabled the TrackedPoseDriver for real-client semantics, override that here.
+        // Idle local replay lets the HMD drive the view; InitClientLikePlayback disabled the driver.
         SetMainCameraTrackedPose(true);
         InitHostLikeUI();
-        // Hide record-only UI: recording is disabled in local replay mode (Toggle listener
-        // is registered only in the if(isServer) branch of ServerActionRecording).
+        // Recording is off in local replay: its Toggle listener is registered only on the server.
         if (recordStart != null) { recordStart.SetActive(false); }
         if (recordTime != null) { recordTime.SetActive(false); }
-        // Author-time stray "active" state on the completion panel would otherwise show before
-        // the user has even played anything.
+        // Either panel may be left active in the scene.
         if (replayCompletedText != null) { replayCompletedText.SetActive(false); }
         if (endBlackMask != null) { endBlackMask.SetActive(false); }
-        // Apply the per-build local-replay defaults: fps ("13FPS") and mask (NoMask / PointOnly).
-        // Call the handlers directly instead of relying on the dropdown onValueChanged listeners,
-        // which do not fire when the assigned value equals the current one (e.g. default NoMask).
+        // Apply the per-build defaults. Call the handlers directly: onValueChanged does not fire
+        // when the value is unchanged, for example the default NoMask.
         if (dropdownfps != null)
         {
             dropdownfps.value = defaultReplayFpsDropdownIndex;
@@ -405,12 +387,10 @@ public class VRHostCameraControl : NetworkBehaviour
             mask.RefreshShownValue();
             masktype = DropdownIndexToMaskCode(mask.value);
             ApplyMaskLocal(masktype);
-            // ApplyMaskLocal can disable the main TPD; in idle state restore it so the HMD can look around.
+            // As in the mask listener: idle needs the driver back.
             if (!play) { SetMainCameraTrackedPose(true); }
         }
-        // Align the live observer view to the default record's first frame right away, so the
-        // first play has no drift. Data is already loaded (ServerActionRecording.InitLocalReplay
-        // ran first in LocalReplayCoroutine) and record.value defaults to 0.
+        // Align to the default record's first frame now, so the first play has no drift.
         SyncToRecordStart();
         localReplayInitialized = true;
     }
@@ -513,19 +493,14 @@ public class VRHostCameraControl : NetworkBehaviour
             ServerCenterRatation = Centerposition.rotation;
 
         }
-        if ((isClient && !isServer) || localReplayMode) // playback runs on pure client OR local replay mode
+        if ((isClient && !isServer) || localReplayMode)
         {
-            // In local replay mode there is no host syncing camera/box transforms.
-            // Stay idle until user clicks PlaytheRecord (sets play=true).
+            // Local replay stays idle until PlaytheRecord sets play.
             if (localReplayMode && !play)
             {
-                // Sub/Fov cameras have RotationOnly TPDs; without an external position driver
-                // they would render from stale world positions. Drive them from the live head
-                // so the idle preview already matches what playback will show (no jump on play):
-                //  - Sub Camera (masks 5/7/8) renders the duplicate ("similar") room the observer
-                //    belongs to, so it sits at head + SubCameraRoomOffset — the very offset
-                //    playback applies. The translation into the other room is intentional.
-                //  - fovcamera (legacy mask 4) shares the main room, so it mirrors the head directly.
+                // Sub and FOV cameras follow rotation only, so drive their position from the live head, which
+                // makes the idle preview match playback. The Sub Camera sits in the duplicate room at
+                // head + SubCameraRoomOffset, as in playback; fovcamera (legacy mask 4) shares the main room.
                 if (maincamera != null)
                 {
                     Vector3 headPos = maincamera.transform.position;
@@ -566,9 +541,8 @@ public class VRHostCameraControl : NetworkBehaviour
                     maincamera.transform.position = TempPosition;
                     maincamera.transform.rotation = TempRotation;
                 }
-                // Networked client keeps its legacy per-render-frame sampling. Local replay skips
-                // the hold-frame append so its observer log is sampled once per replay step
-                // (== recorded frame at default fps), staying aligned with the recorded data.
+                // The networked client samples every render frame. Local replay samples once per replay step,
+                // so its log stays aligned with the recorded frames.
                 if(play == true && !localReplayMode){
                     participantspos.Add(TempPosition);
                     participantsrot.Add(subcamera.transform.rotation);
@@ -618,8 +592,6 @@ public class VRHostCameraControl : NetworkBehaviour
                     }
                     participantspos.Add(TempPosition);
                     participantsrot.Add(subcamera.transform.rotation);
-                    // Record the replay-step frame index alongside each sample so the local-replay
-                    // observer log aligns 1:1 with the recorded frames offline (used in SaveObserverLog).
                     if (participantsframe != null) { participantsframe.Add(index); }
                     // Debug.Log(TempBoxpositions[0]);
                     for(int i = 0; i < 30; i++){
@@ -765,15 +737,12 @@ public class VRHostCameraControl : NetworkBehaviour
         File.WriteAllText(path, json);
     }
 
-    // Observer logs must land somewhere writable in a Player build. On Standalone,
-    // Application.dataPath points at <exe>/<product>_Data; its parent is the exe-level folder
-    // (writable when the app is run from the Desktop). In the Editor this resolves to the project root.
+    // Must be writable in a Player build: the parent of Application.dataPath is the exe folder there
+    // and the project root in the Editor.
     private static string ObserverLogRoot => Path.Combine(
         Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath, "ObserverLogs");
 
-    // Per-session settings + counts for one local-replay playback. Serialized to
-    // SessionMeta_<suffix>.json so each observer log records the fps / mask / record it ran under,
-    // plus enough counts to verify the PaPos/PaRot files align 1:1 with the recorded frames.
+    // Settings and counts of one local-replay playback, saved as SessionMeta_<suffix>.json.
     [Serializable]
     private class ReplaySessionMeta
     {
@@ -781,7 +750,7 @@ public class VRHostCameraControl : NetworkBehaviour
         public string recordLabel;
         public int sampleCount;          // == PaPos/PaRot/PaFrameIndex length
         public int recordedFrameCount;   // frames in the source record
-        public int replayFrameStep;      // index stride per replay step (1 at default 15fps)
+        public int replayFrameStep;      // index stride per replay step (1 at 13FPS)
         public string startTimeUtc;
         public string endTimeUtc;
         public double durationSeconds;
@@ -820,8 +789,7 @@ public class VRHostCameraControl : NetworkBehaviour
         public float gain, smoothingSeconds, spacingDeg, innerDeg, outerDeg;
     }
 
-    // Internal mask code -> human-readable name. Codes are the values stored in `masktype`
-    // (see dropdownToMaskCode and the ApplyMaskLocal switch). Legacy codes 1..4 kept for clarity.
+    // Mask code -> name logged in SessionMeta.
     private static string MaskCodeToName(int code)
     {
         switch (code)
@@ -847,11 +815,8 @@ public class VRHostCameraControl : NetworkBehaviour
         return dd.options[dd.value].text;
     }
 
-    // Local-replay observer log. PaPos/PaRot keep the exact same content/format as the networked
-    // files (List<Vector3> + List<Quaternion>, Newtonsoft default — same as recorddata). We add two
-    // sibling files sharing the same Rec/timestamp suffix:
-    //   PaFrameIndex_<suffix>.json — replay-step frame index per sample (offline alignment key)
-    //   SessionMeta_<suffix>.json  — this run's fps / mask / record settings + counts
+    // PaPos and PaRot keep the format of the networked files and the recordings (Newtonsoft default).
+    // PaFrameIndex_ holds the recorded frame of each sample, SessionMeta_ the settings of the run.
     private void SaveObserverLog(List<Vector3> positions, List<Quaternion> rotations, List<int> frames, int recordIndex)
     {
         try
@@ -1158,7 +1123,7 @@ public class VRHostCameraControl : NetworkBehaviour
 
     // PointOnly's eight dots, step formula and 1.5 s reset (ChangetheDotPosition), but judged over one
     // replay step against an angular speed, so the operator's and the participant's rotation count
-    // alike at any render rate (DECISIONS.md D-011).
+    // alike at any render rate.
     private void UpdatePointA()
     {
         if (subcamera == null) { return; }
@@ -1286,7 +1251,7 @@ public class VRHostCameraControl : NetworkBehaviour
         LayoutRing();
     }
 
-    // Dots inside the ring are shown and the rest hidden; their opacity never changes (DECISIONS.md D-011).
+    // Dots inside the ring are shown and the rest hidden; their opacity never changes.
     private void LayoutRing()
     {
         float k = CueUnitsPerTan();
@@ -1346,8 +1311,7 @@ public class VRHostCameraControl : NetworkBehaviour
             //fpsText.text = $"{fps:0.} fps";
         }
     }
-    // Hide / restore the floating UI (FPS / Mask / Record dropdowns) during local replay playback.
-    // Idempotent: re-entry is safe.
+    // Hide or restore the FPS, mask and record dropdowns during local replay playback.
     private void SetReplayHudVisible(bool visible)
     {
         if (fpsSelect    != null) { fpsSelect.SetActive(visible); }
@@ -1378,9 +1342,7 @@ public class VRHostCameraControl : NetworkBehaviour
         {
             replayCompletedText.SetActive(true);
         }
-        // Black out the whole view the instant the record ends so the observer has nothing
-        // to look at while being asked to remove the HMD. Tied to the same condition as the
-        // end text; cleared again when playback restarts (PlaytheRecord).
+        // Black out the view the moment the record ends, while the observer is asked to remove the HMD.
         if (showCompletedMessage && endBlackMask != null) { endBlackMask.SetActive(true); }
         // Keep every dot off the black end screen; PlaytheRecord shows the cue again.
         if (showCompletedMessage) { HideRing(); ClearPointDots(); }
@@ -1439,15 +1401,10 @@ public class VRHostCameraControl : NetworkBehaviour
         }
     }
 
-    // Re-aligns the live (HMD-driven) observer view to the selected record's first frame so
-    // pressing play continues from where the view already is, instead of snapping to frame 0.
-    //
-    // Local-replay only. Keeps the TrackedPoseDriver enabled (the user can still look around):
-    // we recenter the whole rig (Centerposition / XR Origin) rather than freezing the camera.
-    // Only yaw + position are matched — pitch/roll are left as the user's real head so the
-    // horizon never tilts; any residual jump at play start equals the pitch/head-motion gap.
-    //
-    // Public so a future controller button can trigger "enter replay + sync" in one press.
+    // Re-aligns the live observer view to the selected record's first frame, so pressing play does
+    // not snap the view. Local replay only. Recenters the rig (Centerposition) and keeps the
+    // TrackedPoseDriver on. Only yaw and position are matched, so the horizon never tilts; any jump
+    // left at play start equals the pitch and head-motion gap.
     public void SyncToRecordStart()
     {
         if (!localReplayMode || record == null || actionrecord == null || !actionrecord.HasReplayData) { return; }
@@ -1511,11 +1468,7 @@ public class VRHostCameraControl : NetworkBehaviour
         // The PointB ring stays hidden unless PointB is selected (shown below).
         if (type != PointBMask) { HideRing(); }
 
-        // ----- Cases below are ordered to match the MaskSelect dropdown (see dropdownToMaskCode).
-        // ----- Dropdown order: NoMask(0) → SimpleMask(6) → FovOnly(8) → PointOnly(7) → FullMask(5)
-        // ----- → PointA(13) → PointB(14).
-        // ----- Legacy cases 1..4 are kept at the bottom — unreachable via the current dropdown
-        // ----- but preserved for future reuse / experiments.
+        // Cases follow the dropdown order (see dropdownToMaskCode). Legacy cases at the bottom are unreachable.
         switch(type){
             // Dropdown index 0 — NoMask: no overlay, no FOV change.
             case 0:
@@ -1525,11 +1478,8 @@ public class VRHostCameraControl : NetworkBehaviour
                 SetCameraToLimitFov1(false);
                 SetCameraToLimitFov2(false);
                 break;
-            // Dropdown index 1 — SimpleMask: central clear ellipse + pure-black periphery on the
-            // Image_Mask1 quad. Reuses Image_Mask1 with simpleMaskMaterial whose shader mirrors
-            // TransparentCircle (Opaque + discard inside ellipse, opaque black outside) — same
-            // render path as FovOnly so the ellipse is geometrically identical and stereo-symmetric.
-            // No FOV change, no subcamera, no Vignette.
+            // Dropdown index 1 — SimpleMask: clear ellipse, black periphery, no FOV change. Uses the same quad
+            // as FovOnly, so the ellipse is geometrically identical and stereo-symmetric.
             case 6:
                 panel.GetComponent<Volume>().enabled = false;
                 panel.GetComponent<UnityEngine.UI.Image>().enabled = false;

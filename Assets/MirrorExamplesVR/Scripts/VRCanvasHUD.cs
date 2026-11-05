@@ -171,10 +171,8 @@ public class VRCanvasHUD : MonoBehaviour
         StartCoroutine(LocalReplayCoroutine());
     }
 
-    // Right-controller shortcuts so the operator can drive local replay from the PC screen without
-    // ray-pointing at the world-space UI. We read the physical device directly (independent of whether
-    // the RightHand interactor GameObject is active), and mirror A/B on the keyboard as a PC fallback
-    // that also lets the whole flow be exercised in the Editor without a headset.
+    // A and B on the right controller, read from the device so they work whether or not the RightHand
+    // object is active, with the same keys on the keyboard.
     private void PollReplayControllerButtons()
     {
         var rightHand = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
@@ -199,7 +197,7 @@ public class VRCanvasHUD : MonoBehaviour
         else if (hostCamera != null && !hostCamera.IsReplayPlaying) { hostCamera.SyncToRecordStart(); }
     }
 
-    // B: in replay -> start playing Record 1.
+    // B: in replay -> play the selected record, from the start even if one is playing.
     private void OnReplayPlayButton()
     {
         if (localReplayStarted && hostCamera != null) { hostCamera.PlaytheRecord(); }
@@ -219,8 +217,7 @@ public class VRCanvasHUD : MonoBehaviour
         discoveredServers.Clear();
         if (networkDiscovery != null) { networkDiscovery.StopDiscovery(); }
 
-        // FindObjectsByType with Include picks up inactive scene objects too.
-        // The scene may contain multiple instances (e.g. on player rig prefabs).
+        // FindObjectsByType with Include picks up inactive scene objects too; SubRoom holds disabled copies.
         var allActionRecords = FindObjectsByType<ServerActionRecording>(FindObjectsInactive.Include, FindObjectsSortMode.None);
         var allHostCameras = FindObjectsByType<VRHostCameraControl>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 
@@ -234,8 +231,7 @@ public class VRCanvasHUD : MonoBehaviour
             yield break;
         }
 
-        // These NetworkBehaviours can be under inactive XR rig slots. Activate only
-        // the selected primary pair to avoid waking duplicate/incomplete scene copies.
+        // Activate only the selected primary pair, not the incomplete copies.
         ActivateAncestors(actionRecord.gameObject);
         ActivateAncestors(hostCamera.gameObject);
 
