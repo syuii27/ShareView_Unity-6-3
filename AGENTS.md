@@ -11,6 +11,7 @@ docs/architecture.md：目录、关键脚本职责、运行模式、核心场景
 docs/unity-cli.md：用 Unity CLI 连接与操作编辑器的步骤和已核对的命令。改动代码后验证、或换机后安装与连接时读。
 Packages/manifest.json 与 Packages/packages-lock.json：依赖。增删依赖或排查包问题时读。
 ProjectSettings/ProjectVersion.txt：Unity 版本。涉及环境或兼容性时读。
+docs/motion-cue-designs.md：运动补偿点的候选变体：规则、参数起点、离线数字与依据；docs/motion-cue-variants.html 是这些规则的演示页。改运动补偿点或 MotionCueDebug 前读。
 
 ## 工作规则
 开始：读 AGENTS.md 与 PROGRESS.md，看未提交的改动，一句话说明本次目标与验收方式；不属于本次的改动保留不动，与本次冲突或分不清归属时才问用户；其他文档与决策按需读。
@@ -42,7 +43,7 @@ ProjectSettings/ProjectVersion.txt：Unity 版本。涉及环境或兼容性时�
 
 ## 项目特有规则
 不做什么与必要约束：
-仓库公开：文档只写工程信息，不写凭证、个人信息、被试数据等敏感信息。
+仓库公开：文档只写工程信息，不写凭证、个人信息、被试数据等敏感信息，也不写原方法论文的引用，包括 DOI、章节与式表编号；第三方研究的出处可以写（用户，2026-11-05）。
 README.md 用英文，其他文档用中文，这是"格式"一条的例外，理由见 DECISIONS.md D-002。
 不修改、不删除 Assets/RecordData 与 Assets/StreamingAssets/RecordData 下的录制数据；它们不进版本库，丢失后无法重新获得。
 保留 Unity 的 .meta 文件与资产 GUID；新建资产的 .meta 由 Unity 生成，与资产一起提交。

@@ -3,7 +3,7 @@
 记录目录、关键脚本职责、运行模式、核心场景对象与数据路径。改脚本、场景、网络或数据格式前读。
 
 ## 目录
-Assets/MirrorExamplesVR：主目录。Scripts 为核心脚本，Scenes/SceneVR-UnityDemo 为核心场景，Prefabs、Materials、Textures、Shader、Sounds 为玩家、交互物、遮罩与渲染资源。
+Assets/MirrorExamplesVR：主目录。Scripts 为核心脚本，Scenes/SceneVR-UnityDemo 为核心场景，Prefabs、Materials、Textures、Shader、Sounds 为玩家、交互物、遮罩与渲染资源，Tools 为开发用工具。
 Assets/RecordData 与 Assets/StreamingAssets/RecordData：实验录制数据，不进版本库，见 README.md。
 Assets/Mirror：Mirror 网络库源码。Assets/Samples/XR Interaction Toolkit/2.3.2：XRI Starter Assets 样例，核心场景的 XR Origin 来自这里。
 Packages 与 ProjectSettings：依赖与 Unity 配置。Library、Logs、Temp、UserSettings 为 Unity 生成的目录，不修改。
@@ -17,6 +17,7 @@ Build Settings 中只启用核心场景 Assets/MirrorExamplesVR/Scenes/SceneVR-U
 网络：VRCanvasHUD.cs（Host、Server、Client、Auto 与 Local Replay 的入口）、VRNetworkDiscovery.cs、VRNetworkManager.cs（在 VRNetworkDiscovery.prefab 上）、VRNetworkScene.cs。
 玩家与交互：VRNetworkPlayerScript.cs（在 VRPlayerPrefab 上）、VRPlayerRig.cs、VRNetworkInteractable.cs（核心场景中有 10 个实例）、VRWeapon.cs（只在枪类预制体上，不在核心场景中）。
 渲染辅助：OverlayImageRendererFeature.cs 为 URP 遮罩叠加，目前没有挂到任何 URP Renderer，不生效；FPSDisplay.cs 为帧率显示，目前没有被任何场景、预制体或资产引用。
+开发工具：Assets/MirrorExamplesVR/Tools/MotionCueDebug.cs，运动补偿点变体的对比工具，不被任何脚本与场景引用，只在编辑器与 Development Build 中编译，用法见 docs/motion-cue-designs.md。
 
 ## 运行模式
 Host、Server、Client 由 VRCanvasHUD 启动。Client 在局域网中发现服务器后自动连接发现的第一个；Auto 先搜索约 3 秒，找不到就以 Host 启动。
@@ -30,9 +31,9 @@ VRHostCameraControl 与 ServerActionRecording 在核心场景中各有两个实�
 主相机带 MainCamera 标签与 TrackedPoseDriver，位于预制体 Complete XR Origin Set Up 嵌套的 XR Origin Preconfigured 中。场景中所有 Canvas 都是 World Space。
 EventSystem 也在 Complete XR Origin Set Up 预制体内，场景文件中检索不到。其中的 RightHand (Teleport Locomotion) 在场景中启用（d161201，用户，2026-11-02），Quest 手柄可以点 UI；禁用时手柄点不了 UI（用户实测，2026-05-11）。播放时代码隐藏左右手柄，播完恢复为播放前的状态；Local Replay 的 A、B 键直接读手柄设备，不受手柄对象是否启用影响。
 Local Replay 播放时主相机由记录驱动，TrackedPoseDriver 关闭，不跟随头显。Sub Camera 挂在 XR Origin 的 CameraOffset 下，在复制的 SubRoom 中渲染：FovOnly、PointOnly、FullMask、PointA、PointB 下代码把它放在操作者位置加 SubCameraRoomOffset (6.5, 0, 42)，NoMask 与 SimpleMask 下不更新位置；旋转由它的 TrackedPoseDriver（只跟随旋转）取参与者的头部转动。Sub Camera 输出到 Render_tex（2048×2048，深度格式为 None），Render_tex 经 LimFov3.mat（着色器 TransparentCircle，挖空中央椭圆）显示在 Image_Mask1 上。Image_Mask1 所在的 Canvas 是主相机的子对象，所以椭圆内是操作者视角，椭圆外是随参与者转头的 SubRoom 画面；PointOnly、PointA、PointB 下关闭这张 RawImage，只保留其下的运动补偿点。
-运动补偿点按操作者与参与者头部转动之差算出相对运动方向，并沿该方向移动，用于提示相对运动的风险；这个方向是设计意图（用户确认，2026-10-24）。提示算法须按实时系统设计，只用显示时刻已有的数据，见 DECISIONS.md D-008。
-PointOnly 的点（原方法，作对照，触发与移动规则未改；2026-10-24 读代码、场景与离线计算，经独立复算）：点平面距主相机约 0.278 m，起点离心度 20.7° 至 35.4°，视野中心处点径约 2.88°，贴图为不透明的白环黑心。约每 1/60 秒调用一次，72、90、120 Hz 渲染下实际间隔为 27.8、22.2、16.7 ms；每次比较视线变化角是否达到 2.7°，不是角速度门限，所以参与者自己转头要达到约 97、122、162 °/s 才触发，插值回放下极少触发；操作者的姿态每个回放步才变一次，头不动时相当于每步 2.7°，13FPS 下约 35°/s。触发时 8 个点一起沿相对运动方向移动 0.8a + 6/a 个画布单位（a 为该次转角，度）：a 在 1.5° 至 6° 时约 1.25° 至 1.65°，低于约 2.74° 时随 a 减小而增大（1° 时约 1.9°）。每次移动约为该步转角的 0.27 倍，累计只有约 0.12 倍；约每 1.5 秒（20 步）全部清空一次。
-PointA 与 PointB（2026-11-02 起，取代 10-24 加入的四种评估规则，选定见 DECISIONS.md D-011）：遮罩编号 13、14，即下拉框索引 5、6，相机与遮罩设置与 PointOnly 相同；9 至 12 属于已删除的规则，不复用。PointA 沿用 PointOnly 的 8 个点、位移公式与每 1.5 秒清空，只改触发：每个回放步把操作者朝向变化（TempRotation）与参与者头部转动（Sub Camera 的旋转）各自累计后按 PointOnly 的方式合成，相对视线变化达到 pointAThresholdDegPerSec 乘以步长才移动并显示点，默认 20°/s，即 13FPS 下每步 1.54°；参与者自己转头与操作者转动用同一标准，完全跟随操作者转头时不触发，与渲染帧率无关。PointB 为中央 22° 以外、45° 以内、约 16° 间距的六边形点阵，以相对转速的 0.8 倍整体流动并环绕，每帧更新并轻度平滑（0.04 秒）；始终显示，点在环带内显示、移出即隐藏，不改变透明度，外观与 PointOnly 的点相同。头不动时两段录制中点可见的时间比例：PointOnly 约 22% 与 25%，PointA 约 35% 与 41%，每分钟出现约 13 与 15 次、18 与 22 次（2026-11-02 按代码的清空时刻离线计算，样本内）；PointB 一直可见。参数在 VRHostCameraControl 的 Inspector 中可调，场景中保存的值优先于代码默认值；所用值写进 SessionMeta 的 pointA 或 pointB。切换到 PointOnly、PointA、PointB 时先清掉画面上残留的点；回放播完时清掉所有点并在同一帧停止更新，黑屏上不留点。
+运动补偿点按操作者与参与者头部转动之差算出相对运动方向，并沿该方向移动，用于提示相对运动的风险；这个方向是设计意图（用户确认，2026-10-24），即反向光流：操作者右转，画面左走，点右走（D-015）。实际运行的点用 uiRotation，1bae563 起未变；注释掉的旧线段用 uiRotation + 180，方向相反。头不动时 2026-11-05 在 Play 模式中按视野坐标实测 PointOnly（录制 1 回放的 60 至 90 秒，每 0.25 秒一窗）：点的位移对画面内容位移的斜率约 −0.17 至 −0.18，相关系数 −0.78 至 −0.89；点所在平面的坐标轴与主相机一致，没有镜像。头在动时点还随头部转动反向移动，而画面头锁定不动，这部分与画面内容无关。提示算法须按实时系统设计，只用显示时刻已有的数据，见 DECISIONS.md D-008。
+PointOnly 的点（原方法，作对照，触发与移动规则未改；2026-10-24 读代码、场景与离线计算，经独立复算）：点平面距主相机约 0.281 m（2026-11-02 在 Play 模式中按变换实测，每单位 tan 约 200.9 画布单位），起点离心度 20.5° 至 35.2°，视野中心处点径约 2.85°，贴图为不透明的白环黑心。约每 1/60 秒调用一次，72、90、120 Hz 渲染下实际间隔为 27.8、22.2、16.7 ms；每次比较视线变化角是否达到 2.7°，不是角速度门限，所以参与者自己转头要达到约 97、122、162 °/s 才触发，插值回放下极少触发；操作者的姿态每个回放步才变一次，头不动时相当于每步 2.7°，13FPS 下约 35°/s。触发时 8 个点一起沿相对运动方向移动 0.8a + 6/a 个画布单位（a 为该次转角，度）：a 在 1.5° 至 6° 时约 1.25° 至 1.65°，低于约 2.74° 时随 a 减小而增大（1° 时约 1.9°）。每次移动约为该步转角的 0.27 倍，累计只有约 0.12 倍；约每 1.5 秒（20 步）全部清空一次。
+PointA 与 PointB（2026-11-02 起，取代 10-24 加入的四种评估规则，选定见 DECISIONS.md D-011）：遮罩编号 13、14，即下拉框索引 5、6，相机与遮罩设置与 PointOnly 相同；9 至 12 属于已删除的规则，不复用。PointA 沿用 PointOnly 的 8 个点、位移公式与每 1.5 秒清空，只改触发：每个回放步把操作者朝向变化（TempRotation）与参与者头部转动（Sub Camera 的旋转）各自累计后按 PointOnly 的方式合成，相对视线变化达到 pointAThresholdDegPerSec 乘以步长才移动并显示点，默认 20°/s，即 13FPS 下每步 1.54°；参与者自己转头与操作者转动用同一标准，完全跟随操作者转头时不触发，与渲染帧率无关。PointB 为中央 22° 以外、45° 以内、约 16° 间距的六边形点阵，以相对转速的 0.8 倍整体流动并环绕，每帧更新并轻度平滑（0.04 秒）；始终显示，点在环带内显示、移出即隐藏，不改变透明度，外观与 PointOnly 的点相同。头不动时两段录制中点可见的时间比例：PointOnly 约 22% 与 25%，PointA 约 35% 与 41%，每分钟出现约 13 与 15 次、18 与 22 次（2026-11-02 按代码的清空时刻离线计算，样本内）；PointB 一直可见。参数在 VRHostCameraControl 的 Inspector 中可调，场景中保存的值优先于代码默认值；所用值写进 SessionMeta 的 pointA 或 pointB。切换到 PointOnly、PointA、PointB 时先清掉画面上残留的点；回放播完时清掉所有点并在同一帧停止更新，黑屏上不留点。2026-11-05 的候选变体还没有进这两个选项，只在 MotionCueDebug 里（D-019）。
 
 ## 数据路径
 录制：写入 Application.dataPath/RecordData，编辑器中即 Assets/RecordData；文件为 MainPosData.json、MainRotData.json、BoxPosData.json、BoxRotData.json。
