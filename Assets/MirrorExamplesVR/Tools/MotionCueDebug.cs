@@ -11,16 +11,22 @@ public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
-// Right grip enters and leaves. Inside: A next variant, B previous, index trigger replay the segment.
+// Right grip enters and leaves. Inside: A next variant, B previous, index trigger replay the segment. Right stick: up
+// and down the gain, left and right the threshold, press to keep the fixed dots of C.
 public sealed class MotionCueDebug : MonoBehaviour
 {
-    // Tunable in the Inspector while the tool runs.
+    // Tunable in the Inspector while the tool runs. The arrays hold one value per variant, set with the right stick too;
+    // what they mean for each variant: MotionCueModel.Step.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float triggerDegPerSec = 20f;
-    public float hopGain = 0.6f;                                // dot hop / relative view change of the step
+    public float[] triggerDegPerSec = { 20f, 20f, 20f, 20f, 20f, 20f, 5f, 20f };
+    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.2f, 0.6f, 0.6f };
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, ClearSeconds = 1.5f, LabelSeconds = 2.5f, HintSeconds = 7f;
+    private const float StickPushed = 0.7f, StickCentred = 0.3f;
+    private const float TriggerNotch = 5f, LeastTrigger = 5f, MostTrigger = 40f;
+    private const float GainNotch = 0.1f, LeastGain = 0.2f, MostGain = 1f;
+    private const float TrailNotch = 0.05f, LeastTrail = 0.05f, MostTrail = 0.4f;
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private static readonly string[] Titles = { "A1 clock", "A2 turn", "B1 clock", "B2 turn", "C1 line", "C2 trail", "D1 window", "D2 from edge" };
@@ -34,7 +40,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private MethodInfo unitsPerTan, trackedPose, replayEnded;
     private GameObject label;
     private TextMeshProUGUI labelText;
-    private bool active, entering, gripDown, aDown, bDown, triggerDown, rotationValid;
+    private bool active, entering, gripDown, aDown, bDown, triggerDown, stickPressDown, stickAway, rotationValid;
     private int current, lastIndex, stepsSinceClear, savedMask;
     private float savedThreshold, labelUntil;
     private Quaternion prevOp, prevPart;
@@ -60,7 +66,40 @@ public sealed class MotionCueDebug : MonoBehaviour
     public void Replay()
     {
         RestartSegment();
-        ShowLabel(Titles[current], LabelSeconds);
+        ShowLabel(Describe(), LabelSeconds);
+    }
+
+    // One notch per push: the stick has to come back to the centre before the next one counts.
+    public void Stick(Vector2 value)
+    {
+        float size = value.magnitude;
+        if (stickAway) { stickAway = size > StickCentred; return; }
+        if (size < StickPushed) { return; }
+        stickAway = true;
+        if (Mathf.Abs(value.y) >= Mathf.Abs(value.x)) { AdjustGain(value.y > 0f ? 1 : -1); }
+        else { AdjustTrigger(value.x > 0f ? 1 : -1); }
+    }
+
+    public void AdjustTrigger(int notches)
+    {
+        triggerDegPerSec[current] = Mathf.Clamp(triggerDegPerSec[current] + notches * TriggerNotch, LeastTrigger, MostTrigger);
+        Announce();
+    }
+
+    public void AdjustGain(int notches)
+    {
+        bool trail = Variants[current] == MotionCueVariant.C2;
+        float changed = hopGain[current] + notches * (trail ? TrailNotch : GainNotch);
+        changed = Mathf.Clamp(changed, trail ? LeastTrail : LeastGain, trail ? MostTrail : MostGain);
+        hopGain[current] = Mathf.Round(changed * 100f) / 100f;
+        Announce();
+    }
+
+    public void ToggleDots()
+    {
+        if (!HasFixedDots()) { return; }
+        view.KeepDots = !view.KeepDots;
+        Announce();
     }
 
     private void Update()
@@ -70,11 +109,16 @@ public sealed class MotionCueDebug : MonoBehaviour
         bool a = Pressed(right, CommonUsages.primaryButton, ref aDown);
         bool b = Pressed(right, CommonUsages.secondaryButton, ref bDown);
         bool trigger = Pressed(right, CommonUsages.triggerButton, ref triggerDown);
+        bool stickPress = Pressed(right, CommonUsages.primary2DAxisClick, ref stickPressDown);
         if (grip) { Toggle(); }
         if (!active) { return; }
         if (a) { Next(); }
         if (b) { Previous(); }
         if (trigger) { Replay(); }
+        if (stickPress) { ToggleDots(); }
+        Vector2 stick;
+        right.TryGetFeatureValue(CommonUsages.primary2DAxis, out stick);
+        Stick(stick);
     }
 
     private void LateUpdate()
@@ -130,7 +174,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         cam.PlaytheRecord();
         active = true;
         RestartSegment();
-        ShowLabel(Titles[current] + "\nA next  B prev  Trigger replay  Grip exit", HintSeconds);
+        ShowLabel(Describe() + "\nA next  B prev  Trigger replay  Grip exit\nStick k, threshold  Press stick: C dots", HintSeconds);
     }
 
     private void Prepare()
@@ -192,7 +236,29 @@ public sealed class MotionCueDebug : MonoBehaviour
             stepsSinceClear = 0;
             model.ClockReset();
         }
-        model.Step(u, 1f / interval, triggerDegPerSec * interval, hopGain);
+        model.Step(u, 1f / interval, triggerDegPerSec[current] * interval, hopGain[current]);
+    }
+
+    // The values end with Play, so each change also goes to the Console.
+    private void Announce()
+    {
+        string text = Describe();
+        ShowLabel(text, LabelSeconds);
+        Debug.Log("MotionCueDebug: " + text);
+    }
+
+    private string Describe()
+    {
+        MotionCueVariant variant = Variants[current];
+        string text = Titles[current] + (variant == MotionCueVariant.D1 ? "  gate " : "  threshold ") + triggerDegPerSec[current].ToString("0.#");
+        text += (variant == MotionCueVariant.C2 ? "  length " : "  k ") + hopGain[current].ToString("0.##");
+        if (HasFixedDots()) { text += view.KeepDots ? "  dots stay" : "  dots vanish"; }
+        return text;
+    }
+
+    private bool HasFixedDots()
+    {
+        return Variants[current] == MotionCueVariant.C1 || Variants[current] == MotionCueVariant.C2;
     }
 
     private void ShowLabel(string text, float seconds)
@@ -213,7 +279,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.sortingOrder = 100;
         var rect = (RectTransform)label.transform;
-        rect.sizeDelta = new Vector2(760f, 110f);
+        rect.sizeDelta = new Vector2(760f, 160f);
         rect.localPosition = new Vector3(0f, 0.21f, 0.8f);
         rect.localScale = Vector3.one * 0.001f;
         label.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.7f);
@@ -241,9 +307,9 @@ public sealed class MotionCueModel
     private enum WindowPhase { None, Shrinking, Regrowing }
 
     public const float WindowCentreDeg = 22f, WindowRadiusDeg = 9f;
-    private const float OffsetLimitDeg = 15f, TipLimitDeg = 12f, TrailGain = 0.2f, TrailLimitDeg = 10f;
+    private const float OffsetLimitDeg = 15f, TipLimitDeg = 12f, TrailLimitDeg = 10f;
     private const float SmoothSeconds = 0.04f, ShrinkSeconds = 0.15f, RegrowSeconds = 0.2f;
-    private const float WindowSpeedGate = 5f, WindowRestDeg = 0.5f, SpeedForDirection = 1f;
+    private const float WindowRestDeg = 0.5f, SpeedForDirection = 1f;
     private const int IdleSteps = 4, WindowQuietSteps = 7;
 
     public MotionCueVariant Variant { get; private set; }
@@ -309,7 +375,8 @@ public sealed class MotionCueModel
         if (CueRule == Rule.Clock) { Clear(); }
     }
 
-    // u: relative view change of this replay step. triggerDeg: the size a step must reach. gain: dot hop / u.
+    // u: relative view change of this replay step. triggerDeg: the size a step must reach; for the Window rule, per
+    // second, the speed its dot follows from. gain: dot hop / u; for the Trail rule, line length / speed.
     public void Step(Vector2 u, float stepsPerSecond, float triggerDeg, float gain)
     {
         step++;
@@ -340,12 +407,13 @@ public sealed class MotionCueModel
                 break;
             case Rule.Trail:
                 if (trigger) { Shown = true; lastTrigger = step; }
-                if (Shown) { Offset = direction * Mathf.Min(TrailLimitDeg, TrailGain * speed); }
+                if (Shown) { Offset = direction * Mathf.Min(TrailLimitDeg, gain * speed); }
                 HideWhenIdle();
                 break;
             case Rule.Window:
-                if (speed >= WindowSpeedGate && size > 0f && phase == WindowPhase.None) { pending += u * gain; }
-                quietSteps = speed < WindowSpeedGate ? quietSteps + 1 : 0;
+                float gate = triggerDeg * stepsPerSecond;
+                if (speed >= gate && size > 0f && phase == WindowPhase.None) { pending += u * gain; }
+                quietSteps = speed < gate ? quietSteps + 1 : 0;
                 if (quietSteps >= WindowQuietSteps && phase == WindowPhase.None && WindowOffset.magnitude > WindowRestDeg)
                 {
                     phase = WindowPhase.Shrinking;
@@ -472,6 +540,8 @@ public sealed class MotionCueView
     private readonly Vector2[] octagon = new Vector2[8];
     private int ringsUsed, linesUsed, dotsUsed, coresUsed;
 
+    public bool KeepDots { get; set; }   // C: the fixed dots stay when the line is gone
+
     public MotionCueView(Transform plane, Image dotPrefab)
     {
         Sprite ring = RingSprite();
@@ -519,19 +589,20 @@ public sealed class MotionCueView
                 if (cue.Shown) { foreach (Vector2 h in home) { PutDot(h + cue.Offset * unitsPerDeg, DotSize); } }
                 break;
             case MotionCueModel.Rule.Line:
-                if (!cue.Shown) { break; }
+                if (!cue.Shown && !KeepDots) { break; }
                 foreach (Vector2 h in home)
                 {
-                    PutLine(lines[linesUsed++], h, h + tip, LineWidth);
+                    if (cue.Shown) { PutLine(lines[linesUsed++], h, h + tip, LineWidth); }
                     PutDot(h, DotSize);
                 }
                 break;
             case MotionCueModel.Rule.Trail:
-                if (!cue.Shown) { break; }
+                if (!cue.Shown && !KeepDots) { break; }
                 foreach (Vector2 h in home)
                 {
-                    PutLine(lines[linesUsed++], h, h + tip, DotSize);
+                    if (cue.Shown) { PutLine(lines[linesUsed++], h, h + tip, DotSize); }
                     PutDot(h, DotSize);
+                    if (!cue.Shown) { continue; }
                     PutDot(h + tip, DotSize);
                     PutLine(cores[coresUsed++], h, h + tip, CoreSize);
                 }

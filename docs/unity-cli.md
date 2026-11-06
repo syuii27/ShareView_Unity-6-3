@@ -25,6 +25,7 @@ unity command diagnostics get_performance：帧时间、draw call 与内存。
 播放：PlaytheRecord()；IsReplayPlaying 表示是否在播，私有字段 index 为当前帧号。
 逐帧取样：迭代器本地函数交给 hostCamera.StartCoroutine，用 AppDomain.CurrentDomain.SetData 存结果。把 index 设为帧数减 3 可快速到结尾，这样的日志只作测试。
 runtime simulate_key 返回成功但应用没反应，用上面的方法调用。
+模拟摇杆：AddDevice("XRSimulatedController")，设 usage，QueueDeltaStateEvent，不经 InputDevices。
 
 ## 注意
 eval 在编辑器内执行任意 C#，令牌在 Library/Pipeline/.unity-pipeline-port，操作约束见 AGENTS.md。超时只管编译，代码在主线程运行，避免无上限循环。

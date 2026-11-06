@@ -5,6 +5,7 @@ using UnityEngine.InputSystem.XR;
 using UnityEngine.Rendering;
 using Unity.VisualScripting;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Locomotion.Turning;
 using UnityEngine.XR.Interaction.Toolkit.Samples.StarterAssets;
 using System.Collections;
 using System.Collections.Generic;
@@ -44,6 +45,7 @@ public class VRHostCameraControl : NetworkBehaviour
     private bool leftHandActiveBeforePlay;
     private bool rightHandActiveBeforePlay;
     private bool replayHudHiddenForPlay;
+    private readonly List<Behaviour> lockedLocomotion = new List<Behaviour>();
     
     public List<GameObject> Boxes = new List<GameObject>();
     private TMP_Dropdown dropdownfps;
@@ -428,6 +430,8 @@ public class VRHostCameraControl : NetworkBehaviour
         play = false;
         index = 0;
         SetMainCameraTrackedPose(true);
+        // This path skips OnLocalReplayEnded.
+        SetStickLocomotionLocked(false);
     }
 
     private void EnsureReplayTargetsActive()
@@ -1327,6 +1331,29 @@ public class VRHostCameraControl : NetworkBehaviour
         if (RightHand != null) { RightHand.SetActive(visible ? rightHandActiveBeforePlay : false); }
     }
 
+    // Hiding the controllers leaves their stick actions enabled, so these providers would keep turning
+    // and moving the XR Origin, whose yaw reaches the Sub Camera, the cue and PaRot.
+    private void SetStickLocomotionLocked(bool locked)
+    {
+        // Release first: a restart during playback locks again and must not record them as off.
+        foreach (var provider in lockedLocomotion) { provider.enabled = true; }
+        lockedLocomotion.Clear();
+        if (!locked || Centerposition == null) { return; }
+
+        Behaviour[] providers =
+        {
+            Centerposition.GetComponent<SnapTurnProvider>(),
+            Centerposition.GetComponent<ContinuousTurnProvider>(),
+            Centerposition.GetComponent<DynamicMoveProvider>()
+        };
+        foreach (var provider in providers)
+        {
+            if (provider == null || !provider.enabled) { continue; }
+            provider.enabled = false;
+            lockedLocomotion.Add(provider);
+        }
+    }
+
     // Single end-of-playback handler. Called from the natural completion path AND every
     // early-bail-out branch so the HUD always recovers when `play` transitions true -> false.
     private void OnLocalReplayEnded(bool showCompletedMessage)
@@ -1336,6 +1363,7 @@ public class VRHostCameraControl : NetworkBehaviour
         {
             SetReplayHudVisible(true);
             SetObserverControllersVisible(true);
+            SetStickLocomotionLocked(false);
             replayHudHiddenForPlay = false;
         }
         if (showCompletedMessage && replayCompletedText != null)
@@ -1384,6 +1412,7 @@ public class VRHostCameraControl : NetworkBehaviour
             rightHandActiveBeforePlay = RightHand != null && RightHand.activeSelf;
             SetReplayHudVisible(false);
             SetObserverControllersVisible(false);
+            SetStickLocomotionLocked(true);
             replayHudHiddenForPlay = true;
             if (replayCompletedText != null) { replayCompletedText.SetActive(false); }
             if (endBlackMask != null) { endBlackMask.SetActive(false); }
