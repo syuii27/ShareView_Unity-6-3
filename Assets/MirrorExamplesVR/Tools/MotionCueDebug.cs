@@ -1,47 +1,51 @@
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR;
 
-// Variants compared by MotionCueDebug. Rules, parameters and reasons: docs/motion-cue-designs.md.
-public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
+// Variants compared by MotionCueDebug: A moving dots, B white lines, C trails, each on 1 a rectangle, 2 a circle and
+// 3 an ellipse; D windows. Rules, parameters and reasons: docs/motion-cue-designs.md.
+public enum MotionCueVariant { A1, A2, A3, B1, B2, B3, C1, C2, C3, D1, D2 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
 // Right grip enters and leaves. Inside: A next variant, B previous, index trigger replay the segment. Right stick: up
-// and down the gain, left and right the threshold, press to keep the fixed dots of C.
+// and down the gain, left and right the threshold, press to keep the fixed dots of B and C.
 public sealed class MotionCueDebug : MonoBehaviour
 {
     // Tunable in the Inspector while the tool runs. The arrays hold one value per variant, set with the right stick too;
-    // what they mean for each variant: MotionCueModel.Step.
+    // what they mean for each variant: MotionCueModel.Frame.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] triggerDegPerSec = { 20f, 20f, 20f, 20f, 20f, 20f, 5f, 20f };
-    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.2f, 0.6f, 0.6f };
+    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
+    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.2f, 0.2f, 0.2f, 0.6f, 0.6f };
 
     private const int PointAMaskIndex = 5;
-    private const float KeepProjectDotsOff = 1e6f, ClearSeconds = 1.5f, LabelSeconds = 2.5f, HintSeconds = 7f;
+    private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
     private const float StickPushed = 0.7f, StickCentred = 0.3f;
-    private const float TriggerNotch = 5f, LeastTrigger = 5f, MostTrigger = 40f;
+    private const float TriggerNotch = 1f, LeastTrigger = 1f, MostTrigger = 8f;
     private const float GainNotch = 0.1f, LeastGain = 0.2f, MostGain = 1f;
     private const float TrailNotch = 0.05f, LeastTrail = 0.05f, MostTrail = 0.4f;
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
-    private static readonly string[] Titles = { "A1 clock", "A2 turn", "B1 clock", "B2 turn", "C1 line", "C2 trail", "D1 window", "D2 from edge" };
+    private static readonly string[] Titles = {
+        "A1 dots rectangle", "A2 dots circle", "A3 dots ellipse", "B1 line rectangle", "B2 line circle", "B3 line ellipse",
+        "C1 trail rectangle", "C2 trail circle", "C3 trail ellipse", "D1 window", "D2 from edge" };
 
     private readonly MotionCueModel model = new MotionCueModel();
     private MotionCueView view;
     private VRCanvasHUD hud;
     private VRHostCameraControl cam;
     private TMP_Dropdown mask;
-    private FieldInfo indexField, playField, rotationField, intervalField, hudADown, hudBDown;
+    private FieldInfo indexField, playField, rotationField, hudADown, hudBDown;
     private MethodInfo unitsPerTan, trackedPose, replayEnded;
     private GameObject label;
     private TextMeshProUGUI labelText;
     private bool active, entering, gripDown, aDown, bDown, triggerDown, stickPressDown, stickAway, rotationValid;
-    private int current, lastIndex, stepsSinceClear, savedMask;
+    private int current, lastIndex, savedMask;
     private float savedThreshold, labelUntil;
     private Quaternion prevOp, prevPart;
 
@@ -82,13 +86,13 @@ public sealed class MotionCueDebug : MonoBehaviour
 
     public void AdjustTrigger(int notches)
     {
-        triggerDegPerSec[current] = Mathf.Clamp(triggerDegPerSec[current] + notches * TriggerNotch, LeastTrigger, MostTrigger);
+        thresholdDeg[current] = Mathf.Clamp(thresholdDeg[current] + notches * TriggerNotch, LeastTrigger, MostTrigger);
         Announce();
     }
 
     public void AdjustGain(int notches)
     {
-        bool trail = Variants[current] == MotionCueVariant.C2;
+        bool trail = MotionCueModel.RuleOf(Variants[current]) == MotionCueModel.Rule.Trail;
         float changed = hopGain[current] + notches * (trail ? TrailNotch : GainNotch);
         changed = Mathf.Clamp(changed, trail ? LeastTrail : LeastGain, trail ? MostTrail : MostGain);
         hopGain[current] = Mathf.Round(changed * 100f) / 100f;
@@ -130,13 +134,22 @@ public sealed class MotionCueDebug : MonoBehaviour
         hudBDown.SetValue(hud, true);
         int index = (int)indexField.GetValue(cam);
         int end = Mathf.Min(segmentEndStep, cam.actionrecord.Numofactions(0) - 3);
+        Vector2 u = Vector2.zero;
         if (index < segmentStartStep || index >= end) { RestartSegment(); }
-        else if (index != lastIndex)
+        else
         {
+            Quaternion op = (Quaternion)rotationField.GetValue(cam), part = cam.subcamera.transform.rotation;
+            if (rotationValid) { u = MotionCueModel.RelativeStep(prevOp, op, prevPart, part); }
+            // The first step after a restart moves the view to the segment start, which is no motion.
+            if (rotationValid || index != lastIndex)
+            {
+                prevOp = op;
+                prevPart = part;
+                rotationValid = true;
+            }
             lastIndex = index;
-            StepCue();
         }
-        model.Frame(Time.deltaTime);
+        model.Frame(Time.deltaTime, u, thresholdDeg[current], hopGain[current]);
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null));
         if (label.activeSelf && Time.time >= labelUntil) { label.SetActive(false); }
     }
@@ -184,7 +197,6 @@ public sealed class MotionCueDebug : MonoBehaviour
         indexField = type.GetField("index", Hidden);
         playField = type.GetField("play", Hidden);
         rotationField = type.GetField("TempRotation", Hidden);
-        intervalField = type.GetField("frameRateInterval", Hidden);
         unitsPerTan = type.GetMethod("CueUnitsPerTan", Hidden);
         trackedPose = type.GetMethod("SetMainCameraTrackedPose", Hidden);
         replayEnded = type.GetMethod("OnLocalReplayEnded", Hidden);
@@ -219,24 +231,6 @@ public sealed class MotionCueDebug : MonoBehaviour
         lastIndex = segmentStartStep;
         model.Begin(Variants[current]);
         rotationValid = false;
-        stepsSinceClear = 0;
-    }
-
-    private void StepCue()
-    {
-        Quaternion op = (Quaternion)rotationField.GetValue(cam), part = cam.subcamera.transform.rotation;
-        // The first step after a restart moves the view to the segment start, which is no motion.
-        if (!rotationValid) { prevOp = op; prevPart = part; rotationValid = true; return; }
-        Vector2 u = MotionCueModel.RelativeStep(prevOp, op, prevPart, part);
-        prevOp = op;
-        prevPart = part;
-        float interval = (float)intervalField.GetValue(cam);
-        if (++stepsSinceClear * interval >= ClearSeconds)
-        {
-            stepsSinceClear = 0;
-            model.ClockReset();
-        }
-        model.Step(u, 1f / interval, triggerDegPerSec[current] * interval, hopGain[current]);
     }
 
     // The values end with Play, so each change also goes to the Console.
@@ -249,16 +243,17 @@ public sealed class MotionCueDebug : MonoBehaviour
 
     private string Describe()
     {
-        MotionCueVariant variant = Variants[current];
-        string text = Titles[current] + (variant == MotionCueVariant.D1 ? "  gate " : "  threshold ") + triggerDegPerSec[current].ToString("0.#");
-        text += (variant == MotionCueVariant.C2 ? "  length " : "  k ") + hopGain[current].ToString("0.##");
+        MotionCueModel.Rule rule = MotionCueModel.RuleOf(Variants[current]);
+        string text = Titles[current] + "  threshold " + thresholdDeg[current].ToString("0.#") + " deg";
+        text += (rule == MotionCueModel.Rule.Trail ? "  length " : "  k ") + hopGain[current].ToString("0.##");
         if (HasFixedDots()) { text += view.KeepDots ? "  dots stay" : "  dots vanish"; }
         return text;
     }
 
     private bool HasFixedDots()
     {
-        return Variants[current] == MotionCueVariant.C1 || Variants[current] == MotionCueVariant.C2;
+        MotionCueModel.Rule rule = MotionCueModel.RuleOf(Variants[current]);
+        return rule == MotionCueModel.Rule.Line || rule == MotionCueModel.Rule.Trail;
     }
 
     private void ShowLabel(string text, float seconds)
@@ -299,18 +294,21 @@ public sealed class MotionCueDebug : MonoBehaviour
     }
 }
 
-// The rules of one cue, without drawing: one relative view change per replay step, render time in between.
-// Offsets are degrees, x right and y up, in the direction the dots move, which is against the picture's flow.
+// The rules of one cue, without drawing, run once per rendered frame. Offsets are degrees, x right and y up, in the
+// direction the dots move, which is against the picture's flow.
 public sealed class MotionCueModel
 {
-    public enum Rule { Clock, Turn, Line, Trail, Window, WindowFromEdge }
+    public enum Rule { Turn, Line, Trail, Window, WindowFromEdge }
     private enum WindowPhase { None, Shrinking, Regrowing }
 
+    // A cue comes on while the relative rotation within the last WindowSeconds reaches the threshold and goes off
+    // HoldSeconds after it falls below. The window spans at least two picture updates at 12 to 15 FPS, so replay and
+    // live data need no separate handling.
+    public const float WindowSeconds = 0.2f, HoldSeconds = 0.3f;
     public const float WindowCentreDeg = 22f, WindowRadiusDeg = 9f;
     private const float OffsetLimitDeg = 15f, TipLimitDeg = 12f, TrailLimitDeg = 10f;
     private const float SmoothSeconds = 0.04f, ShrinkSeconds = 0.15f, RegrowSeconds = 0.2f;
-    private const float WindowRestDeg = 0.5f, SpeedForDirection = 1f;
-    private const int IdleSteps = 4, WindowQuietSteps = 7;
+    private const float QuietSeconds = 0.54f, WindowRestDeg = 0.5f, SpeedForDirection = 1f;
 
     public MotionCueVariant Variant { get; private set; }
     public Rule CueRule { get; private set; }
@@ -320,9 +318,8 @@ public sealed class MotionCueModel
     public Vector2 WindowOffset { get; private set; }   // shared content of the windows
     public float WindowScale { get; private set; }
 
-    private readonly Vector2[] history = new Vector2[3];
-    private int historyCount, step, lastTrigger, quietSteps;
-    private float speed, phaseLeft;
+    private readonly Queue<KeyValuePair<float, Vector2>> recent = new Queue<KeyValuePair<float, Vector2>>();
+    private float time, lastAbove, quietTime, phaseLeft;
     private Vector2 direction, pending;
     private WindowPhase phase;
 
@@ -330,16 +327,15 @@ public sealed class MotionCueModel
     {
         switch (variant)
         {
-            case MotionCueVariant.A1: case MotionCueVariant.B1: return Rule.Clock;
-            case MotionCueVariant.A2: case MotionCueVariant.B2: return Rule.Turn;
-            case MotionCueVariant.C1: return Rule.Line;
-            case MotionCueVariant.C2: return Rule.Trail;
+            case MotionCueVariant.A1: case MotionCueVariant.A2: case MotionCueVariant.A3: return Rule.Turn;
+            case MotionCueVariant.B1: case MotionCueVariant.B2: case MotionCueVariant.B3: return Rule.Line;
+            case MotionCueVariant.C1: case MotionCueVariant.C2: case MotionCueVariant.C3: return Rule.Trail;
             case MotionCueVariant.D1: return Rule.Window;
             default: return Rule.WindowFromEdge;
         }
     }
 
-    // Relative view change between two replay steps as a vector: its length is the angle between the two view
+    // Relative view change between two samples as a vector: its length is the angle between the two view
     // changes in degrees, its direction the canvas direction, combined as in VRHostCameraControl.ChangetheDotPosition.
     public static Vector2 RelativeStep(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part)
     {
@@ -359,82 +355,66 @@ public sealed class MotionCueModel
         Shown = CueRule == Rule.Window;
         Offset = Smoothed = WindowOffset = pending = Vector2.zero;
         WindowScale = 1f;
-        historyCount = 0;
-        step = 0;
-        lastTrigger = -99;
-        quietSteps = 0;
-        speed = 0f;
-        phaseLeft = 0f;
+        recent.Clear();
+        time = quietTime = phaseLeft = 0f;
+        lastAbove = -HoldSeconds;
         direction = Vector2.right;
         phase = WindowPhase.None;
     }
 
-    // The fixed 1.5 s clearing of PointOnly, which only the Clock rule shares.
-    public void ClockReset()
+    // u: relative view change since the last frame. thresholdDeg: the relative rotation within the last WindowSeconds
+    // that brings the cue on; the Window rule's dot follows only above it. gain: dot movement / u; for the Trail rule,
+    // line length / speed, in seconds. The window adds up the frames' changes, which stands for the net rotation as
+    // the angles are small.
+    public void Frame(float dt, Vector2 u, float thresholdDeg, float gain)
     {
-        if (CueRule == Rule.Clock) { Clear(); }
-    }
-
-    // u: relative view change of this replay step. triggerDeg: the size a step must reach; for the Window rule, per
-    // second, the speed its dot follows from. gain: dot hop / u; for the Trail rule, line length / speed.
-    public void Step(Vector2 u, float stepsPerSecond, float triggerDeg, float gain)
-    {
-        step++;
-        float size = u.magnitude;
-        bool trigger = size > 0f && size >= triggerDeg;
-        // The recordings repeat about a third of their frames, so speed is judged over three steps.
-        System.Array.Copy(history, 0, history, 1, history.Length - 1);
-        history[0] = u;
-        historyCount = Mathf.Min(historyCount + 1, history.Length);
-        Vector2 velocity = Vector2.zero;
-        for (int i = 0; i < historyCount; i++) { velocity += history[i]; }
-        velocity *= stepsPerSecond / historyCount;
-        speed = velocity.magnitude;
-        if (speed > SpeedForDirection) { direction = velocity / speed; }
+        time += dt;
+        recent.Enqueue(new KeyValuePair<float, Vector2>(time, u));
+        while (recent.Peek().Key <= time - WindowSeconds) { recent.Dequeue(); }
+        Vector2 window = Vector2.zero;
+        foreach (KeyValuePair<float, Vector2> change in recent) { window += change.Value; }
+        float turned = window.magnitude, speed = turned / WindowSeconds;
+        if (speed > SpeedForDirection) { direction = window / turned; }
+        bool above = turned > 0f && turned >= thresholdDeg;
+        if (above) { lastAbove = time; }
+        bool held = time - lastAbove < HoldSeconds;
 
         switch (CueRule)
         {
-            case Rule.Clock:
-                if (trigger) { Offset += u * gain; Shown = true; }
-                break;
             case Rule.Turn:
-                if (trigger) { Shown = true; lastTrigger = step; Hop(u, gain, OffsetLimitDeg); }
-                HideWhenIdle();
+                ShowWhileHeld(above, held);
+                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, OffsetLimitDeg); }
                 break;
             case Rule.Line:
-                if (trigger) { Shown = true; lastTrigger = step; Hop(u, gain, TipLimitDeg); }
-                HideWhenIdle();
+                ShowWhileHeld(above, held);
+                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, TipLimitDeg); }
                 break;
             case Rule.Trail:
-                if (trigger) { Shown = true; lastTrigger = step; }
+                ShowWhileHeld(above, held);
                 if (Shown) { Offset = direction * Mathf.Min(TrailLimitDeg, gain * speed); }
-                HideWhenIdle();
                 break;
             case Rule.Window:
-                float gate = triggerDeg * stepsPerSecond;
-                if (speed >= gate && size > 0f && phase == WindowPhase.None) { pending += u * gain; }
-                quietSteps = speed < gate ? quietSteps + 1 : 0;
-                if (quietSteps >= WindowQuietSteps && phase == WindowPhase.None && WindowOffset.magnitude > WindowRestDeg)
+                if (above && phase == WindowPhase.None) { pending += u * gain; }
+                quietTime = above ? 0f : quietTime + dt;
+                if (quietTime >= QuietSeconds && phase == WindowPhase.None && WindowOffset.magnitude > WindowRestDeg)
                 {
                     phase = WindowPhase.Shrinking;
                     phaseLeft = ShrinkSeconds;
                 }
                 break;
             case Rule.WindowFromEdge:
-                if (trigger && !Shown)
+                if (above && !Shown)
                 {
                     Shown = true;
                     WindowScale = 1f;
                     phase = WindowPhase.None;
-                    WindowOffset = u / size * (-WindowRadiusDeg * 0.999f);
+                    WindowOffset = direction * (-WindowRadiusDeg * 0.999f);
                     pending = Vector2.zero;
-                    lastTrigger = step;
                 }
                 if (Shown && phase == WindowPhase.None)
                 {
-                    if (trigger) { lastTrigger = step; }
-                    if (size > 0f) { pending += u * gain; }
-                    if (step - lastTrigger >= IdleSteps)
+                    pending += u * gain;
+                    if (!held)
                     {
                         phase = WindowPhase.Shrinking;
                         phaseLeft = ShrinkSeconds;
@@ -442,13 +422,20 @@ public sealed class MotionCueModel
                 }
                 break;
         }
-    }
-
-    public void Frame(float dt)
-    {
         float blend = 1f - Mathf.Exp(-dt / SmoothSeconds);
         Smoothed += (Offset - Smoothed) * blend;
         if (CueRule == Rule.Window || CueRule == Rule.WindowFromEdge) { AdvanceWindow(dt, blend); }
+    }
+
+    // A, B, C: on at the threshold, starting from home; off once the hold runs out.
+    private void ShowWhileHeld(bool above, bool held)
+    {
+        if (above && !Shown)
+        {
+            Shown = true;
+            Offset = Smoothed = Vector2.zero;
+        }
+        else if (Shown && !held) { Clear(); }
     }
 
     // Dot size inside a window, 1 at the centre and 0 at the edge, so a dot changes sides only at size zero.
@@ -458,20 +445,10 @@ public sealed class MotionCueModel
         return Mathf.Max(0f, 1f - rho * rho) * WindowScale;
     }
 
-    private void Hop(Vector2 u, float gain, float limitDeg)
-    {
-        Offset = Vector2.ClampMagnitude(Offset + u * gain, limitDeg);
-    }
-
     private void Clear()
     {
         Offset = Smoothed = Vector2.zero;
         Shown = false;
-    }
-
-    private void HideWhenIdle()
-    {
-        if (Shown && step - lastTrigger >= IdleSteps) { Clear(); }
     }
 
     private void AdvanceWindow(float dt, float blend)
@@ -526,8 +503,13 @@ public sealed class MotionCueModel
 // Draws a MotionCueModel on the dot plane (Image_Mask1) in canvas units. The images are created once and reused.
 public sealed class MotionCueView
 {
-    private const float PlaneZ = -2f, DotSize = 10f, WindowDotSize = 14f, CoreSize = 6f, LineWidth = 1.8f;
+    private const float PlaneZ = -2f, DotSize = 10f, WindowDotSize = 14f, LineWidth = 1.8f;
+    // The trail's dark core is as wide as the dot's black centre: 455 of the 1024 px of CircleMaskwithblack.
+    private const float CoreSize = DotSize * 455f / 1024f;
     private const float OctagonRadius = 120f, SmallestWindowDot = 0.03f, RingAlpha = 0.4f;
+    // The ellipse keeps the circle's horizontal reach and is lower by the headset field's aspect, about 110° by 96° (not
+    // an official figure), so its eight dots sit at the same share of the half field.
+    private const float EllipseAspect = 1.15f;
     private const int RingTexture = 256;
     private const float RingHalfWidth = 1.4f, RingRadius = RingTexture / 2f - 3f;   // texture pixels
     private static readonly Vector2[] Rectangle = {
@@ -537,10 +519,11 @@ public sealed class MotionCueView
 
     // Created in drawing order: windows behind, then lines, dots and the dark core of the trail.
     private readonly Image[] rings = new Image[4], lines = new Image[8], dots = new Image[16], cores = new Image[8];
-    private readonly Vector2[] octagon = new Vector2[8];
+    private readonly Vector2[] octagon = new Vector2[8], ellipse = new Vector2[8];
+    private float ellipseUnits = -1f;
     private int ringsUsed, linesUsed, dotsUsed, coresUsed;
 
-    public bool KeepDots { get; set; }   // C: the fixed dots stay when the line is gone
+    public bool KeepDots { get; set; }   // B and C: the fixed dots stay when the line is gone
 
     public MotionCueView(Transform plane, Image dotPrefab)
     {
@@ -580,11 +563,10 @@ public sealed class MotionCueView
 
     private void Place(MotionCueModel cue, float unitsPerTan, float unitsPerDeg)
     {
-        Vector2[] home = cue.Variant <= MotionCueVariant.A2 ? Rectangle : octagon;
+        Vector2[] home = HomeOf(cue.Variant, unitsPerTan);
         Vector2 tip = cue.Smoothed * unitsPerDeg;
         switch (cue.CueRule)
         {
-            case MotionCueModel.Rule.Clock:
             case MotionCueModel.Rule.Turn:
                 if (cue.Shown) { foreach (Vector2 h in home) { PutDot(h + cue.Offset * unitsPerDeg, DotSize); } }
                 break;
@@ -618,6 +600,32 @@ public sealed class MotionCueView
                 }
                 break;
         }
+    }
+
+    private Vector2[] HomeOf(MotionCueVariant variant, float unitsPerTan)
+    {
+        switch (variant)
+        {
+            case MotionCueVariant.A1: case MotionCueVariant.B1: case MotionCueVariant.C1: return Rectangle;
+            case MotionCueVariant.A3: case MotionCueVariant.B3: case MotionCueVariant.C3: return EllipseFor(unitsPerTan);
+            default: return octagon;
+        }
+    }
+
+    // Eight dots 45° apart around the view centre; each sits at the visual angle the ellipse has in its direction.
+    private Vector2[] EllipseFor(float unitsPerTan)
+    {
+        if (unitsPerTan == ellipseUnits) { return ellipse; }
+        ellipseUnits = unitsPerTan;
+        float a = Mathf.Atan(OctagonRadius / unitsPerTan) * Mathf.Rad2Deg, b = a / EllipseAspect;
+        for (int i = 0; i < ellipse.Length; i++)
+        {
+            float t = i * 45f * Mathf.Deg2Rad;
+            float bc = b * Mathf.Cos(t), aS = a * Mathf.Sin(t);
+            float e = a * b / Mathf.Sqrt(bc * bc + aS * aS);
+            ellipse[i] = new Vector2(Mathf.Cos(t), Mathf.Sin(t)) * (Mathf.Tan(e * Mathf.Deg2Rad) * unitsPerTan);
+        }
+        return ellipse;
     }
 
     private void PutRing(Vector2 centre, float radius)
