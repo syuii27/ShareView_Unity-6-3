@@ -2,7 +2,7 @@
 
 ## 安装
 由用户做，换机后重做。
-1. PowerShell 运行 irm https://unity.com/install.ps1 | iex，或 winget install Unity.CLI。agent 找不到 unity 命令时重启 Claude 桌面端。
+1. PowerShell 运行 irm https://unity.com/install.ps1 | iex，或 winget install Unity.CLI。找不到 unity 命令时，重开终端或 agent 所在的应用。
 2. 运行 unity auth login，可选 unity analytics opt-out。
 3. 在 Unity 打开本项目，Pipeline 包已写在 manifest 里；编辑器窗口要获得一次焦点才会解析新包。
 验收：unity status 显示本项目 ready 与端口。
