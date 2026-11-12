@@ -10,8 +10,9 @@ using UnityEngine.XR;
 // Variants compared by MotionCueDebug, numbered as chosen: A1 PointOnly's rectangle of dots, here under the shared
 // rule, A2 moving dots on an octagon, B1 white lines from the same dots, B2 windows the dot enters from the edge, C1 a
 // star field fixed in the room, C2 a star field moved by the relative motion, D1 and D2 the same star fields with stars
-// growing from nothing at the edge of the clear centre. Rules, parameters and reasons: docs/motion-cue-designs.md.
-public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
+// growing from nothing at the edge of the clear centre. C3 and C4 are temporary candidates for one shared star layout,
+// C1's rule on a seeded even spread and on a Fibonacci sphere. Rules, parameters and reasons: docs/motion-cue-designs.md.
+public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, C3, C4, D1, D2 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
@@ -23,11 +24,12 @@ public sealed class MotionCueDebug : MonoBehaviour
     // Tunable in the Inspector while the tool runs. The arrays hold one value per variant, set with the right stick too;
     // what they mean for each variant: MotionCueModel.Frame.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
-    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
-    public int[] depthLevel = { 2, 2, 2, 2, 2, 2, 2, 2 };   // index into DepthMetres
+    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
+    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
+    public int[] depthLevel = { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 };   // index into DepthMetres
+    public int starCount = 200;   // C3 and C4, over the whole sphere
     // The cue-free centre: for A1 and B2 the scale of their layout, for the others the diameter in degrees of a circle.
-    public float[] centre = { 1f, 60f, 60f, 1f, 60f, 60f, 60f, 60f };
+    public float[] centre = { 1f, 60f, 60f, 1f, 60f, 60f, 60f, 60f, 60f, 60f };
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
@@ -40,7 +42,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private static readonly string[] Titles = {
         "A1 dots rectangle", "A2 dots octagon", "B1 lines octagon", "B2 windows from edge", "C1 stars in the room",
-        "C2 stars with motion", "D1 stars in the room, soft edge", "D2 stars with motion, soft edge" };
+        "C2 stars with motion", "C3 stars, seeded even spread", "C4 stars, Fibonacci sphere",
+        "D1 stars in the room, soft edge", "D2 stars with motion, soft edge" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
     private static readonly string[] TuningNames = { "", "  [stick: k, threshold]", "  [stick: depth, centre]" };
 
@@ -80,8 +83,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     private void Replay()
     {
         RestartSegment();
-        // C1's and D1's stars stay where they are in the room from here on; the segment's own restarts keep them in
-        // place.
+        // The room-fixed stars take the view at this first frame as their frame and stay in the room from here on; the
+        // segment's own restarts keep them in place.
         starAnchor = cam.subcamera.transform.rotation;
         ShowLabel(Describe(), LabelSeconds);
     }
@@ -182,6 +185,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             lastIndex = index;
         }
         model.Frame(Time.deltaTime, u, thresholdDeg[current], hopGain[current]);
+        view.StarCount = starCount;
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null), Quaternion.Inverse(starAnchor) * cam.subcamera.transform.rotation,
             centre[current]);
         if (label.activeSelf && Time.time >= labelUntil) { label.SetActive(false); }
@@ -299,10 +303,14 @@ public sealed class MotionCueDebug : MonoBehaviour
     private string Describe()
     {
         string text = Titles[current] + TuningNames[tuning] + "\n";
-        // C1 and D1 are always on and fixed in the room, so neither the threshold nor k applies to them.
+        // The room-fixed stars are always on and do not move with the cue, so neither the threshold nor k applies.
         if (MotionCueModel.RuleOf(Variants[current]) != MotionCueModel.Rule.StarsRoom)
         {
             text += "threshold " + thresholdDeg[current].ToString("0.#") + " deg  k " + hopGain[current].ToString("0.##") + "  ";
+        }
+        if (Variants[current] == MotionCueVariant.C3 || Variants[current] == MotionCueVariant.C4)
+        {
+            text += "stars " + MotionCueView.ClampStars(starCount) + "  ";
         }
         string centreText = MotionCueView.CentreText(Variants[current], centre[current], (float)unitsPerTan.Invoke(cam, null));
         return text + "depth " + DepthMetres[depthLevel[current]].ToString("0.0") + " m  centre " + centreText;
@@ -390,7 +398,8 @@ public sealed class MotionCueModel
             case MotionCueVariant.A1: case MotionCueVariant.A2: return Rule.Turn;
             case MotionCueVariant.B1: return Rule.Line;
             case MotionCueVariant.B2: return Rule.WindowFromEdge;
-            case MotionCueVariant.C1: case MotionCueVariant.D1: return Rule.StarsRoom;
+            case MotionCueVariant.C1: case MotionCueVariant.C3: case MotionCueVariant.C4: case MotionCueVariant.D1:
+                return Rule.StarsRoom;
             default: return Rule.StarsFlow;
         }
     }
@@ -541,6 +550,8 @@ public sealed class MotionCueView
     // room-fixed stars cover the whole sphere, so a head turn never reaches an edge; the moving tile repeats every
     // StarTileDeg.
     private const int RoomStars = 780, FlowStars = 240, StarSeed = 7, MostStarsDrawn = 400;
+    private const int LeastCandidateStars = 20, MostCandidateStars = 1000, EvenCandidates = 20;
+    private const uint EvenSeed = 7u;
     private const float StarSize = 6f, StarFadeDeg = 5f, StarOuterDeg = 75f;
     private const float EyeOffsetMetres = 0.032f;   // half of a 64 mm interpupillary distance
     private static readonly float CosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad);
@@ -559,6 +570,26 @@ public sealed class MotionCueView
     private int ringsUsed, linesUsed, dotsUsed, starsUsed;
     private float planeShift, clearTan;   // each eye's sideways offset seen on the plane, and the clear radius, in tan
     private float fadeDeg;
+    private Vector3[] evenStars, fibonacciStars;
+    private int candidateCount;
+
+    public static int ClampStars(int count)
+    {
+        return Mathf.Clamp(count, LeastCandidateStars, MostCandidateStars);
+    }
+
+    // C3 and C4's layouts, rebuilt when the count changes; both come out the same on every run.
+    public int StarCount
+    {
+        set
+        {
+            int count = ClampStars(value);
+            if (count == candidateCount) { return; }
+            candidateCount = count;
+            evenStars = EvenStars(count);
+            fibonacciStars = FibonacciStars(count);
+        }
+    }
 
     public MotionCueView(Transform plane, Image dotPrefab)
     {
@@ -637,7 +668,7 @@ public sealed class MotionCueView
         return (2f * (Mathf.Atan(windowTan) * Mathf.Rad2Deg - MotionCueModel.WindowRadiusDeg)).ToString("0.#") + percent;
     }
 
-    // headTurn: the participant's head rotation since C1's or D1's stars were placed. centre: MotionCueDebug.centre.
+    // headTurn: the participant's head rotation since the room-fixed stars were placed. centre: MotionCueDebug.centre.
     public void Draw(MotionCueModel cue, float unitsPerTan, Quaternion headTurn, float centre)
     {
         ringsUsed = linesUsed = dotsUsed = starsUsed = 0;
@@ -653,6 +684,62 @@ public sealed class MotionCueView
     private static float Spread(System.Random random, float half)
     {
         return (float)(random.NextDouble() * 2.0 - 1.0) * half;
+    }
+
+    // Mitchell's best candidate: each new star is the one of EvenCandidates random directions farthest from the stars
+    // so far. The stars come in a fixed order, so a smaller count keeps the first ones. The generator is xorshift32
+    // with a fixed seed, so the layout does not depend on System.Random's implementation.
+    private static Vector3[] EvenStars(int count)
+    {
+        var result = new Vector3[count];
+        uint state = EvenSeed;
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 best = Vector3.forward;
+            float bestNearest = float.MaxValue;   // cosine of the angle to the nearest star so far
+            for (int c = 0; c < EvenCandidates; c++)
+            {
+                Vector3 candidate = RandomDirection(ref state);
+                float nearest = -1f;
+                for (int j = 0; j < i; j++) { nearest = Mathf.Max(nearest, Vector3.Dot(candidate, result[j])); }
+                if (nearest < bestNearest)
+                {
+                    bestNearest = nearest;
+                    best = candidate;
+                }
+            }
+            result[i] = best;
+        }
+        return result;
+    }
+
+    // Uniform over the sphere: height uniform in [-1, 1], azimuth uniform.
+    private static Vector3 RandomDirection(ref uint state)
+    {
+        float y = 2f * NextFloat(ref state) - 1f, a = 2f * Mathf.PI * NextFloat(ref state), r = Mathf.Sqrt(1f - y * y);
+        return new Vector3(r * Mathf.Sin(a), y, r * Mathf.Cos(a));
+    }
+
+    private static float NextFloat(ref uint state)
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return (state >> 8) * (1f / 16777216f);
+    }
+
+    // González's Fibonacci lattice: heights evenly spaced, each star a golden angle round from the last, with the
+    // spiral's poles straight up and down.
+    private static Vector3[] FibonacciStars(int count)
+    {
+        var result = new Vector3[count];
+        float golden = Mathf.PI * (3f - Mathf.Sqrt(5f));
+        for (int i = 0; i < count; i++)
+        {
+            float y = 1f - (2f * i + 1f) / count, r = Mathf.Sqrt(1f - y * y), a = i * golden;
+            result[i] = new Vector3(r * Mathf.Sin(a), y, r * Mathf.Cos(a));
+        }
+        return result;
     }
 
     private void Place(MotionCueModel cue, float unitsPerTan, float unitsPerDeg, Quaternion headTurn, float centre)
@@ -683,7 +770,9 @@ public sealed class MotionCueView
             case MotionCueModel.Rule.StarsRoom:
                 if (!cue.Shown) { break; }
                 Quaternion back = Quaternion.Inverse(headTurn);
-                foreach (Vector3 s in roomStars)
+                Vector3[] field = cue.Variant == MotionCueVariant.C3 ? evenStars
+                    : cue.Variant == MotionCueVariant.C4 ? fibonacciStars : roomStars;
+                foreach (Vector3 s in field)
                 {
                     Vector3 d = back * s;   // a unit vector, so d.z is the cosine of its angle from the view centre
                     if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan); }
