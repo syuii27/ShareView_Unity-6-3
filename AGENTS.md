@@ -11,6 +11,7 @@ docs/unity-cli.md：用 Unity CLI 操作编辑器。验证改动或换机时读�
 docs/motion-cue-designs.md：运动补偿点的候选变体，演示页是 docs/motion-cue-variants.html。改点或 MotionCueDebug 前读。
 docs/motion-cue-tool.md：对比工具的用法与头显里的观察要点。用工具或改 MotionCueDebug 前读。
 docs/cue-depth.md：点平面深度的影响、证据与候选方案。讨论或改点的深度前读。
+docs/star-layout.md：星点排列与星数的计算与文献。选或改星点前读。
 
 ## 工作规则
 开始：读本文件与 PROGRESS.md，看未提交的改动，说明本次目标与验收方式；不属于本次的改动不动，分不清时才问。
