@@ -9,9 +9,9 @@ using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug, numbered as chosen: A1 PointOnly's rectangle of dots, here under the shared
 // rule, A2 moving dots on an octagon, B1 white lines from the same dots, B2 windows the dot enters from the edge, C1 a
-// star field fixed in the room, C2 a star field moved by the relative motion, D1 and D2 the same star fields with stars
-// growing from nothing at the edge of the clear centre. Rules, parameters and reasons: docs/motion-cue-designs.md.
-public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
+// star field fixed in the room, C2 a star field moved by the relative motion, their stars growing from nothing at the
+// edge of the clear centre. Rules, parameters and reasons: docs/motion-cue-designs.md.
+public enum MotionCueVariant { A1, A2, B1, B2, C1, C2 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
@@ -24,8 +24,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     // Tunable in the Inspector while the tool runs, and with the right stick. Gain and threshold are per variant (what
     // they mean: MotionCueModel.Frame); the rest is shared, so switching variants changes only the form.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
-    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
+    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f };
+    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
     public int depthLevel = 2;   // index into DepthMetres
     public float centreDeg = 45f;   // diameter of the cue-free centre, see MotionCueView.Place
     public float offsetLimitDeg = 15f;   // see MotionCueModel.Frame
@@ -44,7 +44,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private static readonly string[] Titles = {
         "A1 dots rectangle", "A2 dots octagon", "B1 lines octagon", "B2 windows from edge", "C1 stars in the room",
-        "C2 stars with motion", "D1 stars in the room, soft edge", "D2 stars with motion, soft edge" };
+        "C2 stars with motion" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
     private static readonly string[] TuningNames = {
         "", "  [stick: k, threshold]", "  [stick: depth, centre]", "  [stick: limit, size]" };
@@ -466,9 +466,10 @@ public sealed class MotionCueModel
     public Rule CueRule { get; private set; }
     public bool Shown { get; private set; }
     public Vector2 Offset { get; private set; }         // dot offset or line tip
+    public float ReachDeg { get; private set; }         // how far Offset may go
     public Vector2 WindowOffset { get; private set; }   // shared content of the windows
     public float WindowScale { get; private set; }
-    public Quaternion StarTurn { get; private set; }    // C2's and D2's star sphere, turned in view coordinates
+    public Quaternion StarTurn { get; private set; }    // C2's star sphere, turned in view coordinates
 
     private readonly Queue<KeyValuePair<float, Vector2>> recent = new Queue<KeyValuePair<float, Vector2>>();
     private float time, lastAbove, shrinkLeft;
@@ -481,7 +482,7 @@ public sealed class MotionCueModel
             case MotionCueVariant.A1: case MotionCueVariant.A2: return Rule.Turn;
             case MotionCueVariant.B1: return Rule.Line;
             case MotionCueVariant.B2: return Rule.WindowFromEdge;
-            case MotionCueVariant.C1: case MotionCueVariant.D1: return Rule.StarsRoom;
+            case MotionCueVariant.C1: return Rule.StarsRoom;
             default: return Rule.StarsFlow;
         }
     }
@@ -540,11 +541,13 @@ public sealed class MotionCueModel
         {
             case Rule.Turn:
                 ShowWhileHeld(above, held);
-                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, limitDeg); }
+                ReachDeg = limitDeg;
+                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, ReachDeg); }
                 break;
             case Rule.Line:
                 ShowWhileHeld(above, held);
-                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, limitDeg * TipShare); }
+                ReachDeg = limitDeg * TipShare;
+                if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, ReachDeg); }
                 break;
             case Rule.WindowFromEdge:
                 if (above && !Shown)
@@ -561,7 +564,7 @@ public sealed class MotionCueModel
                 if (shrinkLeft > 0f) { Shrink(dt); }
                 break;
             default:
-                // The stars stay on; C2's and D2's move only while held, as the other cues do.
+                // The stars stay on; C2's move only while held, as the other cues do.
                 if (CueRule == Rule.StarsFlow && held) { StarTurn = Quaternion.Normalize(Toward(u * gain) * StarTurn); }
                 break;
         }
@@ -641,10 +644,10 @@ public sealed class MotionCueView
 {
     private const float PlaneZ = -2f, DotSize = 10f, WindowDotSize = 14f, LineWidth = 1.8f;
     private const float SmallestDot = 0.03f, RingAlpha = 0.4f;
-    // One star layout over the whole sphere for C and D (PoissonStars), turned against the head for the room-fixed
-    // stars and by the cue for the moving ones, so no turn ever reaches an edge. No star inside the clear circle, the
-    // centre diameter as both eyes see it together; C's stars are full size up to its edge, D's grow from nothing there
-    // to full size StarFadeDeg further out. At the least spacing up to about 300 stars lie within StarOuterDeg.
+    // One star layout over the whole sphere for C (PoissonStars), turned against the head for the room-fixed stars and
+    // by the cue for the moving ones, so no turn ever reaches an edge. No star inside the clear circle, the centre
+    // diameter as both eyes see it together; stars grow from nothing at its edge to full size StarFadeDeg further out.
+    // At the least spacing up to about 300 stars lie within StarOuterDeg.
     private const int MostStarsDrawn = 400, StarProbes = 100000;
     private const uint StarSeed = 7u;
     private const float LeastSpacingDeg = 6f, MostSpacingDeg = 20f;
@@ -664,7 +667,7 @@ public sealed class MotionCueView
     private readonly Vector2[] octagon = new Vector2[8];   // unit vectors
     private int ringsUsed, linesUsed, dotsUsed, starsUsed;
     private float planeShift, clearTan;   // each eye's sideways offset seen on the plane, and the clear radius, in tan
-    private float fadeDeg, starSpacing, sizeScale = 1f;
+    private float starSpacing, sizeScale = 1f;
     private Vector3[] starField = new Vector3[0];
 
     public static float ClampSpacing(float deg)
@@ -798,23 +801,22 @@ public sealed class MotionCueView
         return (state >> 8) * (1f / 16777216f);
     }
 
-    // The cue-free centre is a circle of centreDeg: A2's and B1's dots sit on it, C's and D's stars stay out of it, and
-    // A1's rectangle and B2's windows are scaled so that A1's nearest dots and the windows' inner edges touch it. At
-    // about 41 degrees both have PointOnly's and their first layout.
+    // The cue-free centre is a circle of centreDeg that no mark enters: A2's dots and B1's lines start their reach
+    // (MotionCueModel.ReachDeg) outside it, C's stars stay out of it and B2's windows touch it with their inner edges.
+    // A1 keeps PointOnly's layout, as the original method's control, whatever the centre.
     private void Place(MotionCueModel cue, float unitsPerTan, float unitsPerDeg, Quaternion headTurn, float centreDeg)
     {
         float halfTan = Mathf.Tan(centreDeg * 0.5f * Mathf.Deg2Rad);
         Vector2[] home = octagon;
-        float homeScale = halfTan * unitsPerTan;
+        float homeScale = (halfTan + cue.ReachDeg * Mathf.Deg2Rad) * unitsPerTan;
         if (cue.Variant == MotionCueVariant.A1)
         {
             home = Rectangle;
-            homeScale = halfTan * unitsPerTan / Rectangle[7].y;
+            homeScale = 1f;
         }
         Vector2 tip = cue.Offset * unitsPerDeg;
         float dotSize = DotSize * sizeScale;
         clearTan = halfTan;
-        fadeDeg = cue.Variant == MotionCueVariant.D1 || cue.Variant == MotionCueVariant.D2 ? StarFadeDeg : 0f;
         switch (cue.CueRule)
         {
             case MotionCueModel.Rule.Turn:
@@ -883,7 +885,7 @@ public sealed class MotionCueView
         float seen = new Vector2(Mathf.Abs(Mathf.Abs(tan.x) - planeShift), tan.y).magnitude;
         float beyondDeg = (Mathf.Atan(seen) - Mathf.Atan(clearTan)) * Mathf.Rad2Deg;
         if (beyondDeg <= 0f) { return; }
-        float scale = fadeDeg > 0f ? MotionCueModel.EdgeScale(beyondDeg, fadeDeg) : 1f;
+        float scale = MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg);
         if (scale <= SmallestDot || starsUsed == stars.Length) { return; }
         Image star = stars[starsUsed++];
         star.rectTransform.localPosition = new Vector3(tan.x * unitsPerTan, tan.y * unitsPerTan, PlaneZ);
