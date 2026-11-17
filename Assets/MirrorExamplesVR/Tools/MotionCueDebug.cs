@@ -10,8 +10,8 @@ using UnityEngine.XR;
 // Variants compared by MotionCueDebug, numbered as chosen: A1 PointOnly's rectangle of dots, here under the shared
 // rule, A2 moving dots on an octagon, B1 white lines from the same dots, B2 windows the dot enters from the edge, C1 a
 // star field fixed in the room, C2 a star field moved by the relative motion, their stars growing from nothing at the
-// edge of the clear centre. D1/D2 use a spherical triangle lattice and D3/D4 a latitude-longitude grid.
-public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2, D3, D4 }
+// edge of the clear centre. D1/D2 use the same rules with a latitude-longitude grid.
+public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
@@ -24,8 +24,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     // Tunable in the Inspector while the tool runs, and with the right stick. Gain and threshold are per variant (what
     // they mean: MotionCueModel.Frame); the rest is shared, so switching variants changes only the form.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
-    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
+    public float[] thresholdDeg = { 2f, 2f, 2f, 2f, 2f, 2f, 2f, 2f };
+    public float[] hopGain = { 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f };
     public int depthLevel = 2;   // index into DepthMetres
     public float centreDeg = 45f;   // diameter of the cue-free centre, see MotionCueView.Place
     public float offsetLimitDeg = 15f;   // see MotionCueModel.Frame
@@ -44,8 +44,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private static readonly string[] Titles = {
         "A1 dots rectangle", "A2 dots octagon", "B1 lines octagon", "B2 windows from edge", "C1 stars in the room",
-        "C2 stars with motion", "D1 stars in the room", "D2 stars with motion",
-        "D3 lat/lon grid in the room", "D4 lat/lon grid with motion" };
+        "C2 stars with motion", "D1 lat/lon grid in the room", "D2 lat/lon grid with motion" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
     private static readonly string[] TuningNames = {
         "", "  [stick: k, threshold]", "  [stick: depth, centre]", "  [stick: limit, size]" };
@@ -353,9 +352,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             }
             else
             {
-                text += MotionCueView.UsesLattice(variant)
-                    ? "lattice " + view.StarTotal + ", f " + view.Subdivision + " (target " + spacing + " deg)  "
-                    : "Poisson " + view.StarTotal + " (min " + spacing + " deg)  ";
+                text += "Poisson " + view.StarTotal + " (min " + spacing + " deg)  ";
             }
         }
         return text + "depth " + DepthMetres[depthLevel].ToString("0.0") + " m  centre " + centreDeg.ToString("0") +
@@ -498,8 +495,7 @@ public sealed class MotionCueModel
             case MotionCueVariant.B1: return Rule.Line;
             case MotionCueVariant.B2: return Rule.WindowFromEdge;
             case MotionCueVariant.C1:
-            case MotionCueVariant.D1:
-            case MotionCueVariant.D3: return Rule.StarsRoom;
+            case MotionCueVariant.D1: return Rule.StarsRoom;
             default: return Rule.StarsFlow;
         }
     }
@@ -670,8 +666,6 @@ public sealed class MotionCueView
     private const float StarSize = 6f, StarFadeDeg = 5f, StarOuterDeg = 75f;
     private const float EyeOffsetMetres = 0.032f;   // half of a 64 mm interpupillary distance
     private static readonly float CosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad);
-    // An equal-area triangular grid has area sqrt(3)/2 times step squared per vertex. Approximate the sphere by 10f².
-    private static readonly float LatticeStep = Mathf.Sqrt(4f * Mathf.PI / (5f * Mathf.Sqrt(3f))) * Mathf.Rad2Deg;
     private const int RingTexture = 256;
     private const float RingHalfWidth = 1.4f, RingRadius = RingTexture / 2f - 3f;   // texture pixels
     private static readonly Vector2[] Rectangle = {   // A1: PointOnly's layout
@@ -686,8 +680,7 @@ public sealed class MotionCueView
     private int ringsUsed, linesUsed, dotsUsed, starsUsed;
     private float planeShift, clearTan;   // each eye's sideways offset seen on the plane, and the clear radius, in tan
     private float poissonSpacing, sizeScale = 1f;
-    private Vector3[] poissonField, latticeField, latLonField, starField;
-    public int Subdivision { get; private set; }
+    private Vector3[] poissonField, latLonField, starField;
     public int LatitudeDivisions { get; private set; }
 
     public static float ClampSpacing(float deg)
@@ -695,31 +688,16 @@ public sealed class MotionCueView
         return Mathf.Clamp(deg, LeastSpacingDeg, MostSpacingDeg);
     }
 
-    public static bool UsesLattice(MotionCueVariant variant)
-    {
-        return variant == MotionCueVariant.D1 || variant == MotionCueVariant.D2;
-    }
-
     public static bool UsesLatLonGrid(MotionCueVariant variant)
     {
-        return variant == MotionCueVariant.D3 || variant == MotionCueVariant.D4;
+        return variant == MotionCueVariant.D1 || variant == MotionCueVariant.D2;
     }
 
     public void SetStars(MotionCueVariant variant, float spacingDeg)
     {
         if (!MotionCueModel.HasStars(variant)) { return; }
         float spacing = ClampSpacing(spacingDeg);
-        if (UsesLattice(variant))
-        {
-            int subdivision = LatticeSubdivision(spacing);
-            if (subdivision != Subdivision)
-            {
-                Subdivision = subdivision;
-                latticeField = LatticeStars(subdivision);
-            }
-            starField = latticeField;
-        }
-        else if (UsesLatLonGrid(variant))
+        if (UsesLatLonGrid(variant))
         {
             int latitudeDivisions = Mathf.RoundToInt(180f / spacing);
             if (latitudeDivisions != LatitudeDivisions)
@@ -868,42 +846,6 @@ public sealed class MotionCueView
         return points;
     }
 
-    private static int LatticeSubdivision(float targetDeg)
-    {
-        int f = Mathf.FloorToInt(LatticeStep / targetDeg);
-        return LatticeStep / f - targetDeg <= targetDeg - LatticeStep / (f + 1) ? f : f + 1;
-    }
-
-    private static Vector3[] LatticeStars(int f)
-    {
-        float g = (1f + Mathf.Sqrt(5f)) * 0.5f;
-        Vector3[] corners = {
-            new Vector3(0, 1, g), new Vector3(0, -1, g), new Vector3(0, 1, -g), new Vector3(0, -1, -g),
-            new Vector3(g, 0, 1), new Vector3(g, 0, -1), new Vector3(-g, 0, 1), new Vector3(-g, 0, -1),
-            new Vector3(1, g, 0), new Vector3(-1, g, 0), new Vector3(1, -g, 0), new Vector3(-1, -g, 0) };
-        var result = new List<Vector3>(10 * f * f + 2);
-        foreach (Vector3 corner in corners) { result.Add(corner.normalized); }
-        // Edges have length 2. Emit each edge and each triangular face's interior once, avoiding duplicates at seams.
-        for (int a = 0; a < corners.Length; a++)
-        for (int b = a + 1; b < corners.Length; b++)
-        {
-            Vector3 x = corners[a], y = corners[b];
-            if ((x - y).sqrMagnitude > 5f) { continue; }
-            for (int i = 1; i < f; i++) { result.Add((x * (f - i) + y * i).normalized); }
-            for (int c = b + 1; c < corners.Length; c++)
-            {
-                Vector3 z = corners[c];
-                if ((x - z).sqrMagnitude > 5f || (y - z).sqrMagnitude > 5f) { continue; }
-                for (int i = 1; i < f; i++)
-                for (int j = 1; j < f - i; j++)
-                {
-                    result.Add((x * (f - i - j) + y * i + z * j).normalized);
-                }
-            }
-        }
-        return result.ToArray();
-    }
-
     // Uniform over the sphere: height uniform in [-1, 1], azimuth uniform.
     private static Vector3 RandomDirection(ref uint state)
     {
@@ -948,10 +890,10 @@ public sealed class MotionCueView
                 }
                 break;
             case MotionCueModel.Rule.StarsRoom:
-                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn), unitsPerTan, cue.Variant); }
+                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn), unitsPerTan, UsesLatLonGrid(cue.Variant)); }
                 break;
             case MotionCueModel.Rule.StarsFlow:
-                if (cue.Shown) { PutStars(cue.StarTurn, unitsPerTan, cue.Variant); }
+                if (cue.Shown) { PutStars(cue.StarTurn, unitsPerTan, UsesLatLonGrid(cue.Variant)); }
                 break;
             default:
                 // Window centres on the diagonals, MotionCueModel.WindowRadiusDeg beyond the clear circle.
@@ -986,26 +928,25 @@ public sealed class MotionCueView
     }
 
     // turn: the star sphere's rotation into view coordinates.
-    private void PutStars(Quaternion turn, float unitsPerTan, MotionCueVariant variant)
+    private void PutStars(Quaternion turn, float unitsPerTan, bool latLonGrid)
     {
-        bool regular = UsesLattice(variant) || UsesLatLonGrid(variant);
         foreach (Vector3 s in starField)
         {
             Vector3 d = turn * s;   // a unit vector, so d.z is the cosine of its angle from the view centre
-            if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan, regular); }
+            if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan, latLonGrid); }
         }
     }
 
     // tan: the star's place on the plane in tan(angle). The eye that sees it nearer the centre decides: no star where
     // that eye would see it inside the clear circle, and with a fade its size follows EdgeScale of how many degrees
     // beyond the circle that eye sees it.
-    private void PutStar(Vector2 tan, float unitsPerTan, bool regular)
+    private void PutStar(Vector2 tan, float unitsPerTan, bool latLonGrid)
     {
         float seen = new Vector2(Mathf.Abs(Mathf.Abs(tan.x) - planeShift), tan.y).magnitude;
         float beyondDeg = (Mathf.Atan(seen) - Mathf.Atan(clearTan)) * Mathf.Rad2Deg;
         if (beyondDeg <= 0f) { return; }
         float scale = MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg);
-        if (scale <= SmallestDot || (!regular && starsUsed == PoissonDrawLimit)) { return; }
+        if (scale <= SmallestDot || (!latLonGrid && starsUsed == PoissonDrawLimit)) { return; }
         if (starsUsed == stars.Count) { AddStar(stars[0], stars[0].transform.parent); }
         Image star = stars[starsUsed++];
         star.rectTransform.localPosition = new Vector3(tan.x * unitsPerTan, tan.y * unitsPerTan, PlaneZ);
