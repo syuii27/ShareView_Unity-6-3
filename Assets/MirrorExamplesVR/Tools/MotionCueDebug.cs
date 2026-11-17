@@ -16,8 +16,9 @@ public enum MotionCueVariant { A1, A2, B1, B2, C1, C2, D1, D2 }
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
 // Right grip enters and leaves. Inside: A next variant, B previous; a switch restarts the segment, which also loops by
-// itself. The index trigger steps the right stick through three uses: none, then gain (up and down) and threshold
-// (left and right), then depth (up and down) and size of the cue-free centre (left and right).
+// itself. The index trigger steps the right stick through four uses: none, then gain (up and down) and threshold
+// (left and right), then depth (up and down) and size of the cue-free centre (left and right), then how the operator's
+// turns are paced (left and right, see OperatorPacer).
 public sealed class MotionCueDebug : MonoBehaviour
 {
     // Tunable in the Inspector while the tool runs. The arrays hold one value per variant, set with the right stick too;
@@ -29,6 +30,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     public float starSpacingDeg = 10f;   // C and D: no two stars closer, which sets how many there are
     // The cue-free centre: for A1 and B2 the scale of their layout, for the others the diameter in degrees of a circle.
     public float[] centre = { 1f, 60f, 60f, 1f, 45f, 45f, 45f, 45f };
+    public OperatorPacer.Mode pacing = OperatorPacer.Mode.Steps;   // one for all variants
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
@@ -43,9 +45,12 @@ public sealed class MotionCueDebug : MonoBehaviour
         "A1 dots rectangle", "A2 dots octagon", "B1 lines octagon", "B2 windows from edge", "C1 stars in the room",
         "C2 stars with motion", "D1 stars in the room, soft edge", "D2 stars with motion, soft edge" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
-    private static readonly string[] TuningNames = { "", "  [stick: k, threshold]", "  [stick: depth, centre]" };
+    private static readonly string[] TuningNames = {
+        "", "  [stick: k, threshold]", "  [stick: depth, centre]", "  [stick: pacing]" };
+    private static readonly string[] PacingNames = { "steps", "spread", "spread over changes" };
 
     private readonly MotionCueModel model = new MotionCueModel();
+    private readonly OperatorPacer pacer = new OperatorPacer();
     private MotionCueView view;
     private VRCanvasHUD hud;
     private VRHostCameraControl cam;
@@ -98,8 +103,18 @@ public sealed class MotionCueDebug : MonoBehaviour
         int notches = (upDown ? value.y : value.x) > 0f ? 1 : -1;
         if (tuning == 1 && upDown) { AdjustGain(notches); }
         else if (tuning == 1) { AdjustTrigger(notches); }
-        else if (upDown) { AdjustDepth(notches); }
-        else { AdjustCentre(notches); }
+        else if (tuning == 2 && upDown) { AdjustDepth(notches); }
+        else if (tuning == 2) { AdjustCentre(notches); }
+        else if (!upDown) { StepPacing(notches); }
+    }
+
+    // The segment starts over, so each mode is seen on the same turns.
+    public void StepPacing(int notches)
+    {
+        int count = PacingNames.Length;
+        pacing = (OperatorPacer.Mode)((((int)pacing + notches) % count + count) % count);
+        RestartSegment();
+        Announce();
     }
 
     public void NextTuning()
@@ -172,10 +187,18 @@ public sealed class MotionCueDebug : MonoBehaviour
         else
         {
             Quaternion op = (Quaternion)rotationField.GetValue(cam), part = cam.subcamera.transform.rotation;
-            if (rotationValid) { u = MotionCueModel.RelativeStep(prevOp, op, prevPart, part); }
-            // The first step after a restart moves the view to the segment start, which is no motion.
-            if (rotationValid || index != lastIndex)
+            bool arrived = index != lastIndex;
+            if (rotationValid)
             {
+                Quaternion shown = pacer.Advance(pacing, op, arrived, Time.deltaTime);
+                u = MotionCueModel.RelativeStep(prevOp, shown, prevPart, part);
+                prevOp = shown;
+                prevPart = part;
+            }
+            // The first step after a restart moves the view to the segment start, which is no motion.
+            else if (arrived)
+            {
+                pacer.Reset(op);
                 prevOp = op;
                 prevPart = part;
                 rotationValid = true;
@@ -226,7 +249,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         active = true;
         RestartSegment();
         starAnchor = cam.subcamera.transform.rotation;
-        ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, depth and centre, nothing", HintSeconds);
+        ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, depth and centre, pacing, nothing", HintSeconds);
     }
 
     private void Prepare()
@@ -312,7 +335,8 @@ public sealed class MotionCueDebug : MonoBehaviour
             text += "stars " + view.StarTotal + " (" + MotionCueView.ClampSpacing(starSpacingDeg).ToString("0.#") + " deg)  ";
         }
         string centreText = MotionCueView.CentreText(Variants[current], centre[current], (float)unitsPerTan.Invoke(cam, null));
-        return text + "depth " + DepthMetres[depthLevel[current]].ToString("0.0") + " m  centre " + centreText;
+        return text + "depth " + DepthMetres[depthLevel[current]].ToString("0.0") + " m  centre " + centreText +
+            "  operator " + PacingNames[(int)pacing];
     }
 
     private void ShowLabel(string text, float seconds)
@@ -333,7 +357,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.sortingOrder = 100;
         var rect = (RectTransform)label.transform;
-        rect.sizeDelta = new Vector2(760f, 230f);
+        rect.sizeDelta = new Vector2(760f, 300f);
         rect.localPosition = new Vector3(0f, 0.21f, 0.8f);
         rect.localScale = Vector3.one * 0.001f;
         label.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.7f);
@@ -360,6 +384,88 @@ public sealed class MotionCueDebug : MonoBehaviour
         var canvas = plane.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
         return canvas;
+    }
+}
+
+// The operator's view changes once per replay step (12 to 15 a second), the participant's every rendered frame, so in
+// Steps the cue jumps when the operator turns and glides when the participant does. Spread lays each step out evenly
+// over the frames up to the next one, timed by the steps' own arrivals, and passes what is left over on to the next.
+// SpreadChanges does the same between steps that change, over the longest of the last few gaps between them: about a
+// third of the recorded frames repeat the one before without making up for it afterwards, so the gaps alternate
+// between one and two steps, and over one step or an average gap the cue still stops in the longer ones. Nothing is
+// predicted, so the cue never runs past the operator, and live data works the same.
+public sealed class OperatorPacer
+{
+    public enum Mode { Steps, Spread, SpreadChanges }
+
+    private const float StillDeg = 0.001f, IntervalWeight = 0.2f, LongestGapSteps = 2f;
+    private Quaternion shown, received, pending;   // pending: the turn still to show, in the view's own frame
+    private float stepInterval, interval, sinceStep, sinceChange, rate;
+    private readonly float[] recentGaps = new float[3];
+    private int nextGap;
+
+    public void Reset(Quaternion op)
+    {
+        shown = received = op;
+        pending = Quaternion.identity;
+        stepInterval = interval = sinceStep = sinceChange = rate = 0f;
+        System.Array.Clear(recentGaps, 0, recentGaps.Length);
+        nextGap = 0;
+    }
+
+    // The operator's view to use this frame; arrived: a step came in this frame and op is its view.
+    public Quaternion Advance(Mode mode, Quaternion op, bool arrived, float dt)
+    {
+        if (mode == Mode.Steps)
+        {
+            Reset(op);
+            return op;
+        }
+        sinceStep += dt;
+        sinceChange += dt;
+        if (arrived)
+        {
+            stepInterval = Smoothed(stepInterval, sinceStep);
+            sinceStep = 0f;
+            Quaternion step = Quaternion.Normalize(Quaternion.Inverse(received) * op);
+            received = op;
+            if (mode == Mode.Spread || Degrees(step) >= StillDeg)
+            {
+                // A gap longer than a repeated frame's is a pause, and the turn after it should not crawl.
+                recentGaps[nextGap] = Mathf.Min(sinceChange, LongestGapSteps * stepInterval);
+                nextGap = (nextGap + 1) % recentGaps.Length;
+                sinceChange = 0f;
+                interval = mode == Mode.Spread ? stepInterval : Mathf.Max(recentGaps);
+                pending = Quaternion.Normalize(pending * step);
+                rate = interval > 0f ? Degrees(pending) / interval : 0f;
+            }
+        }
+        // Until a second step gives an interval, the whole step goes at once.
+        Quaternion part = Limited(pending, interval > 0f ? rate * dt : float.PositiveInfinity);
+        shown = Quaternion.Normalize(shown * part);
+        pending = Quaternion.Normalize(Quaternion.Inverse(part) * pending);
+        return shown;
+    }
+
+    private static float Smoothed(float average, float sample)
+    {
+        if (sample <= 0f) { return average; }
+        return average > 0f ? Mathf.Lerp(average, sample, IntervalWeight) : sample;
+    }
+
+    // At most maxDeg of turn, about its own axis. Quaternion.Angle, RotateTowards and Slerp take turns under about
+    // 0.16 degrees for none, and a frame's share of a step is often that small.
+    private static Quaternion Limited(Quaternion turn, float maxDeg)
+    {
+        float deg = Degrees(turn);
+        if (deg <= maxDeg) { return turn; }
+        Vector3 axis = new Vector3(turn.x, turn.y, turn.z) * (turn.w < 0f ? -1f : 1f);
+        return Quaternion.AngleAxis(maxDeg, axis.normalized);
+    }
+
+    private static float Degrees(Quaternion turn)
+    {
+        return 2f * Mathf.Atan2(new Vector3(turn.x, turn.y, turn.z).magnitude, Mathf.Abs(turn.w)) * Mathf.Rad2Deg;
     }
 }
 
