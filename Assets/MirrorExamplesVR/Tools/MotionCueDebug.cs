@@ -84,10 +84,16 @@ public sealed class MotionCueDebug : MonoBehaviour
     private void Replay()
     {
         RestartSegment();
-        // The room-fixed stars take the view at this first frame as their frame and stay in the room from here on; the
-        // segment's own restarts keep them in place.
-        starAnchor = cam.subcamera.transform.rotation;
+        AnchorStars();
         ShowLabel(Describe(), LabelSeconds);
+    }
+
+    // The room-fixed stars take the heading at this first frame as their frame and stay in the room from here on; the
+    // segment's own restarts keep them in place. Pitch and roll are left out so the grid's poles stay vertical whatever
+    // the head did when the variant was switched.
+    private void AnchorStars()
+    {
+        starAnchor = Quaternion.Euler(0f, cam.subcamera.transform.eulerAngles.y, 0f);
     }
 
     // One notch per push: the stick has to come back to the centre before the next one counts.
@@ -212,7 +218,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             }
             lastIndex = index;
         }
-        model.Frame(Time.deltaTime, u, thresholdDeg[current], hopGain[current], offsetLimitDeg, operatorStep);
+        model.Frame(Time.deltaTime, u, operatorStep, thresholdDeg[current], hopGain[current], offsetLimitDeg);
         view.SetStars(model.Variant, starSpacingDeg);
         view.SizeScale = sizeScale;
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null), Quaternion.Inverse(starAnchor) * cam.subcamera.transform.rotation,
@@ -255,7 +261,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         cam.PlaytheRecord();
         active = true;
         RestartSegment();
-        starAnchor = cam.subcamera.transform.rotation;
+        AnchorStars();
         ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, depth and centre, limit and size, nothing", HintSeconds);
     }
 
@@ -460,19 +466,26 @@ public sealed class OperatorPacer
     }
 }
 
-// Existing cues gate relative motion; the separate-motion cue gates only the operator's rotation.
+// The rules of one cue, without drawing, run once per rendered frame. Offsets are degrees, x right and y up, in the
+// direction the dots move, which is against the picture's flow. Every rule but the room-fixed stars' moves by gain
+// times the relative view change, only from a trigger until the hold runs out, and without smoothing; StarsSeparate
+// does so with the operator's own turn instead.
 public sealed class MotionCueModel
 {
     public enum Rule { Turn, Line, StarsRoom, StarsFlow, StarsSeparate }
+
+    // A cue comes on while the rotation within the last WindowSeconds reaches the threshold and goes off HoldSeconds
+    // after it falls below. The window spans at least two picture updates at 12 to 15 FPS, so replay and live data
+    // need no separate handling.
     public const float WindowSeconds = 0.2f, HoldSeconds = 0.3f;
     private const float TipShare = 0.8f;
 
     public MotionCueVariant Variant { get; private set; }
     public Rule CueRule { get; private set; }
     public bool Shown { get; private set; }
-    public Vector2 Offset { get; private set; }
-    public float ReachDeg { get; private set; }
-    // View coordinates for StarsFlow; initial observer coordinates for StarsSeparate.
+    public Vector2 Offset { get; private set; }   // dot offset or line tip
+    public float ReachDeg { get; private set; }   // how far Offset may go
+    // The star sphere's turn: in view coordinates for StarsFlow, in the star anchor's for StarsSeparate.
     public Quaternion StarTurn { get; private set; }
 
     private readonly Queue<KeyValuePair<float, Vector3>> recent = new Queue<KeyValuePair<float, Vector3>>();
@@ -496,7 +509,8 @@ public sealed class MotionCueModel
         return rule == Rule.StarsRoom || rule == Rule.StarsFlow || rule == Rule.StarsSeparate;
     }
 
-    // Preserve the original relative-view rule for the retained cues.
+    // Relative view change between two samples as a vector: its length is the angle between the two view
+    // changes in degrees, its direction the canvas direction, combined as in VRHostCameraControl.ChangetheDotPosition.
     public static Vector2 RelativeStep(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part)
     {
         Quaternion partDelta = Quaternion.Inverse(prevPart) * part;
@@ -508,8 +522,8 @@ public sealed class MotionCueModel
         return new Vector2(f.x, f.y) * angleDeg;
     }
 
-    // Operator poses are world rotations. Express their shortest increment about axes fixed at the observer's
-    // initial orientation, so neither gating nor accumulated compensation changes when the observer turns.
+    // The operator's turn between two world rotations as a rotation vector in degrees, about axes fixed to anchor (the
+    // star anchor), so neither the gating nor the accumulated turn changes when the participant turns.
     public static Vector3 OperatorStep(Quaternion previous, Quaternion current, Quaternion anchor)
     {
         Quaternion q = Quaternion.Normalize(Quaternion.Inverse(anchor) * current * Quaternion.Inverse(previous) * anchor);
@@ -531,9 +545,12 @@ public sealed class MotionCueModel
         lastAbove = -HoldSeconds;
     }
 
-    // The window sums small rotation vectors. StarsSeparate receives the operator-only vector; all other rules
-    // retain the relative-view vector. Head response is applied independently by the view, even below threshold.
-    public void Frame(float dt, Vector2 u, float thresholdDeg, float gain, float limitDeg, Vector3 operatorStep = default)
+    // u: relative view change since the last frame. operatorStep: the operator's own turn since then (OperatorStep),
+    // which stands in for u in StarsSeparate; the participant's head turns those stars through the view, below the
+    // threshold too. thresholdDeg: the rotation within the last WindowSeconds that brings the cue on. gain: cue
+    // movement / rotation. limitDeg: how far A1's dots go from home before they stop; A2's line tips stop at TipShare
+    // of it. The window adds up the frames' changes, which stands for the net rotation as the angles are small.
+    public void Frame(float dt, Vector2 u, Vector3 operatorStep, float thresholdDeg, float gain, float limitDeg)
     {
         time += dt;
         Vector3 step = CueRule == Rule.StarsSeparate ? operatorStep : new Vector3(u.x, u.y, 0f);
@@ -571,6 +588,8 @@ public sealed class MotionCueModel
         }
     }
 
+    // Turns the view centre by move's length in degrees towards its canvas direction, so stars near the centre move
+    // as the dots of the other cues would.
     private static Quaternion Toward(Vector2 move)
     {
         float deg = move.magnitude;
@@ -579,6 +598,7 @@ public sealed class MotionCueModel
         return Quaternion.FromToRotation(Vector3.forward, new Vector3(move.x * side, move.y * side, Mathf.Cos(rad)));
     }
 
+    // A1's dots and A2's lines: on at the threshold, starting from home; off once the hold runs out.
     private void ShowWhileHeld(bool above, bool held)
     {
         if (above && !Shown)
@@ -607,10 +627,11 @@ public sealed class MotionCueView
 {
     private const float PlaneZ = -2f, DotSize = 10f, LineWidth = 1.8f;
     private const float SmallestDot = 0.03f;
-    // All layouts cover the whole sphere, turned against the head for the room-fixed stars and by the cue for the
-    // moving ones, so no turn ever reaches an edge. No star inside the clear circle, the centre
-    // diameter as both eyes see it together; stars grow from nothing at its edge to full size StarFadeDeg further out.
-    private const int PoissonDrawLimit = 400, StarProbes = 100000;
+    // Every layout covers the whole sphere, turned against the head for the room-fixed stars and by the cue for the
+    // moving ones, so no turn ever reaches an edge. No star inside the clear circle, the centre diameter as both eyes
+    // see it together; stars grow from nothing at its edge to full size StarFadeDeg further out. StarsPrepared images
+    // are made up front, more than any Poisson layout draws (about 290 at the least spacing); a grid adds what it needs.
+    private const int StarsPrepared = 400, StarProbes = 100000;
     private const uint StarSeed = 7u;
     private const float LeastSpacingDeg = 6f, MostSpacingDeg = 20f;
     private const float StarSize = 6f, StarFadeDeg = 5f, StarOuterDeg = 75f;
@@ -618,7 +639,7 @@ public sealed class MotionCueView
     private static readonly float CosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad);
     // Lines behind dots and stars.
     private readonly Image[] lines = new Image[8], dots = new Image[8];
-    private readonly List<Image> stars = new List<Image>(PoissonDrawLimit);
+    private readonly List<Image> stars = new List<Image>(StarsPrepared);
     private readonly Vector2[] octagon = new Vector2[8];   // unit vectors
     private int linesUsed, dotsUsed, starsUsed;
     private float planeShift, clearTan;   // each eye's sideways offset seen on the plane, and the clear radius, in tan
@@ -674,10 +695,7 @@ public sealed class MotionCueView
             dots[i].transform.SetParent(plane, false);
             dots[i].enabled = false;
         }
-        for (int i = 0; i < PoissonDrawLimit; i++)
-        {
-            AddStar(dotPrefab, plane);
-        }
+        for (int i = 0; i < StarsPrepared; i++) { AddStar(dotPrefab, plane); }
         for (int i = 0; i < octagon.Length; i++)
         {
             float a = i * 45f * Mathf.Deg2Rad;
@@ -785,7 +803,8 @@ public sealed class MotionCueView
         return (state >> 8) * (1f / 16777216f);
     }
 
-    // Dot homes leave room for their full inward reach; star centres are excluded separately for both eyes.
+    // The cue-free centre is a circle of centreDeg that no mark enters: the dots and lines start their reach
+    // (MotionCueModel.ReachDeg) outside it, and the stars stay out of it for both eyes (PutStar).
     private void Place(MotionCueModel cue, float unitsPerTan, float unitsPerDeg, Quaternion headTurn, float centreDeg)
     {
         float halfTan = Mathf.Tan(centreDeg * 0.5f * Mathf.Deg2Rad);
@@ -807,13 +826,13 @@ public sealed class MotionCueView
                 }
                 break;
             case MotionCueModel.Rule.StarsRoom:
-                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn), unitsPerTan, UsesLatLonGrid(cue.Variant)); }
+                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn), unitsPerTan); }
                 break;
             case MotionCueModel.Rule.StarsFlow:
-                if (cue.Shown) { PutStars(cue.StarTurn, unitsPerTan, UsesLatLonGrid(cue.Variant)); }
+                if (cue.Shown) { PutStars(cue.StarTurn, unitsPerTan); }
                 break;
             case MotionCueModel.Rule.StarsSeparate:
-                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn) * cue.StarTurn, unitsPerTan, true); }
+                if (cue.Shown) { PutStars(Quaternion.Inverse(headTurn) * cue.StarTurn, unitsPerTan); }
                 break;
         }
     }
@@ -827,25 +846,25 @@ public sealed class MotionCueView
     }
 
     // turn: the star sphere's rotation into view coordinates.
-    private void PutStars(Quaternion turn, float unitsPerTan, bool latLonGrid)
+    private void PutStars(Quaternion turn, float unitsPerTan)
     {
         foreach (Vector3 s in starField)
         {
             Vector3 d = turn * s;   // a unit vector, so d.z is the cosine of its angle from the view centre
-            if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan, latLonGrid); }
+            if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan); }
         }
     }
 
     // tan: the star's place on the plane in tan(angle). The eye that sees it nearer the centre decides: no star where
     // that eye would see it inside the clear circle, and with a fade its size follows EdgeScale of how many degrees
     // beyond the circle that eye sees it.
-    private void PutStar(Vector2 tan, float unitsPerTan, bool latLonGrid)
+    private void PutStar(Vector2 tan, float unitsPerTan)
     {
         float seen = new Vector2(Mathf.Abs(Mathf.Abs(tan.x) - planeShift), tan.y).magnitude;
         float beyondDeg = (Mathf.Atan(seen) - Mathf.Atan(clearTan)) * Mathf.Rad2Deg;
         if (beyondDeg <= 0f) { return; }
         float scale = MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg);
-        if (scale <= SmallestDot || (!latLonGrid && starsUsed == PoissonDrawLimit)) { return; }
+        if (scale <= SmallestDot) { return; }
         if (starsUsed == stars.Count) { AddStar(stars[0], stars[0].transform.parent); }
         Image star = stars[starsUsed++];
         star.rectTransform.localPosition = new Vector3(tan.x * unitsPerTan, tan.y * unitsPerTan, PlaneZ);
@@ -881,6 +900,5 @@ public sealed class MotionCueView
         image.enabled = false;
         return image;
     }
-
 }
 #endif
