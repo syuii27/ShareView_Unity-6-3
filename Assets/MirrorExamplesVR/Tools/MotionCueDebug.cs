@@ -27,9 +27,11 @@ public sealed class MotionCueDebug : MonoBehaviour
     public float thresholdDeg = 2f, windowSeconds = 0.2f, holdSeconds = 0.3f;   // A1's and A2's lines, see MotionCueModel.Frame
     public float cutoffHz = 1f;   // A2's low-pass, see MotionCueRule
     public int depthLevel = 2;   // index into DepthMetres
-    public float centreDeg = 45f;   // diameter of the cue-free centre, see MotionCueView.Place
+    public float centreDeg = 50f;   // diameter of the cue-free centre, see MotionCueView.Place
     public float lineDeg = 12f;   // A1's and A2's longest line
-    public float dotDeg = 2.9f, lineWidthDeg = 0.5f, starDeg = 1.2f;
+    public float dotDeg = 2.9f, starDeg = 1f;
+    // The dot sprite (CircleMaskwithblack) is white outside a black core of 0.444 of its diameter; lines are as wide as that ring.
+    private const float DotRingFraction = 0.278f;
     public float starSpacingDeg = 10f;   // B1's target spacing, see MotionCueView.StarSpacing
 
     private const int PointAMaskIndex = 5;
@@ -107,7 +109,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             new[] { new Setting("line", 1f, 5f, 25f, () => lineDeg, x => lineDeg = x, lines),
                 new Setting("dot", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines) },
             new[] { new Setting("cutoff", 0.1f, 0.5f, 3f, () => cutoffHz, x => cutoffHz = x, a2),
-                new Setting("width", 0.1f, 0.1f, 2f, () => lineWidthDeg, x => lineWidthDeg = x, lines) },
+                new Setting("-", 0f, 0f, 0f, () => 0f, x => { }, v => false) },
             new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars),
                 new Setting("star", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars) },
         };
@@ -223,7 +225,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         model.Frame(Time.deltaTime, relative, operatorStep, Rule());
         view.StarSpacing = starSpacingDeg;
         view.DotDeg = dotDeg;
-        view.LineWidthDeg = lineWidthDeg;
+        view.LineWidthDeg = dotDeg * DotRingFraction;
         view.StarDeg = starDeg;
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null), Quaternion.Inverse(starAnchor) * cam.subcamera.transform.rotation,
             centreDeg, lineDeg);
@@ -376,7 +378,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         else
         {
             text += "line " + Number(lineDeg) + " deg, dots at " + Number(centreDeg * 0.5f + lineDeg) + " deg  dot " + Number(dotDeg) +
-                " deg  width " + Number(lineWidthDeg) + " deg";
+                " deg  width " + Number(dotDeg * DotRingFraction) + " deg";
             if (variant == MotionCueVariant.A2) { text += "  low-pass " + Number(cutoffHz) + " Hz"; }
             text += "\n";
         }
