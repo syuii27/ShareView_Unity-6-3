@@ -7,44 +7,39 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR;
 
-// Variants compared by MotionCueDebug: A white lines from fixed dots on an octagon, moved by the relative motion; B a
-// latitude-longitude star grid fixed in the room and turned by the operator's own motion. Rules, parameters and
+// Variants compared by MotionCueDebug: A1 and A2 parallel white lines from fixed dots on an octagon, A1 showing the
+// relative turn since the lines came on, A2 the relative speed through a low-pass; B1 a latitude-longitude star sphere
+// around the eye, fixed in the room and turned by k times the operator's own motion all the time. Rules, parameters and
 // reasons: docs/motion-cue-designs.md.
-public enum MotionCueVariant { A, B }
+public enum MotionCueVariant { A1, A2, B1 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
 // Right grip enters and leaves. Inside: A next variant, B previous; a switch restarts the segment, which also loops by
-// itself. The index trigger steps the right stick through four uses: none, then gain (up and down) and threshold
-// (left and right), then depth (up and down) and size of the cue-free centre (left and right), then A's offset limit
-// (up and down) and the size of all marks (left and right).
+// itself. The index trigger steps the right stick through the pages in BuildPages, skipping those the variant does not
+// use, and back to none.
 public sealed class MotionCueDebug : MonoBehaviour
 {
-    // Tunable in the Inspector while the tool runs, and with the right stick. Gain and threshold are per variant (what
-    // they mean: MotionCueModel.Frame); the rest is shared, so switching variants changes only the form.
+    // Tunable in the Inspector while the tool runs, and with the right stick. Only k is per variant; the rest is shared
+    // by the variants that use it. Angles are degrees of visual angle, times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] thresholdDeg = { 2f, 2f };
-    public float[] hopGain = { 0.6f, 0.6f };
+    public float[] gain = { 0.6f, 0.3f, 0.6f };   // k per variant, see MotionCueRule; A2's in seconds
+    public float thresholdDeg = 2f, windowSeconds = 0.2f, holdSeconds = 0.3f;   // A1's and A2's lines, see MotionCueModel.Frame
+    public float cutoffHz = 1f;   // A2's low-pass, see MotionCueRule
     public int depthLevel = 2;   // index into DepthMetres
     public float centreDeg = 45f;   // diameter of the cue-free centre, see MotionCueView.Place
-    public float offsetLimitDeg = 15f;   // see MotionCueModel.Frame
-    public float sizeScale = 1f;   // dots, lines and stars
-    public float starSpacingDeg = 10f;   // B's target spacing, see MotionCueView.StarSpacing
+    public float lineDeg = 12f;   // A1's and A2's longest line
+    public float dotDeg = 2.9f, lineWidthDeg = 0.5f, starDeg = 1.2f;
+    public float starSpacingDeg = 10f;   // B1's target spacing, see MotionCueView.StarSpacing
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
     private const float StickPushed = 0.7f, StickCentred = 0.3f;
-    private const float TriggerNotch = 1f, LeastTrigger = 1f, MostTrigger = 8f;
-    private const float GainNotch = 0.1f, LeastGain = 0.2f, MostGain = 1f;
-    private const float DiameterNotch = 5f, LeastDiameter = 20f, MostDiameter = 90f;
-    private const float LimitNotch = 1f, LeastLimit = 5f, MostLimit = 25f;
-    private const float SizeNotch = 0.1f, LeastSize = 0.5f, MostSize = 2f;
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
-    private static readonly string[] Titles = { "A lines octagon", "B lat/lon grid with separate motion" };
+    private static readonly string[] Titles = {
+        "A1 lines, turn since on", "A2 lines, low-passed speed", "B1 star sphere following the operator" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
-    private static readonly string[] TuningNames = {
-        "", "  [stick: k, threshold]", "  [stick: depth, centre]", "  [stick: limit, size]" };
 
     private readonly MotionCueModel model = new MotionCueModel();
     private readonly OperatorPacer pacer = new OperatorPacer();
@@ -57,10 +52,33 @@ public sealed class MotionCueDebug : MonoBehaviour
     private GameObject label;
     private TextMeshProUGUI labelText;
     private bool active, entering, gripDown, aDown, bDown, triggerDown, stickAway, rotationValid;
-    private int current, lastIndex, savedMask, tuning;   // tuning: index into TuningNames
+    private int current, lastIndex, savedMask, tuning;   // tuning: 0 for none, else pages[tuning - 1]
+    private Setting[][] pages;   // each page: up and down, then left and right
     private float savedThreshold, labelUntil;
     private Quaternion prevOp, prevPart, starAnchor = Quaternion.identity;
     private Canvas depthPlane;
+
+    // One value the right stick changes, a notch per push, within Least and Most, for the variants Uses accepts.
+    private sealed class Setting
+    {
+        public readonly string Name;
+        public readonly float Notch, Least, Most;
+        public readonly System.Func<float> Get;
+        public readonly System.Action<float> Set;
+        public readonly System.Func<MotionCueVariant, bool> Uses;
+
+        public Setting(string name, float notch, float least, float most, System.Func<float> get,
+            System.Action<float> set, System.Func<MotionCueVariant, bool> uses)
+        {
+            Name = name;
+            Notch = notch;
+            Least = least;
+            Most = most;
+            Get = get;
+            Set = set;
+            Uses = uses;
+        }
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Install()
@@ -68,6 +86,31 @@ public sealed class MotionCueDebug : MonoBehaviour
         var host = new GameObject("MotionCueDebug");
         DontDestroyOnLoad(host);
         host.AddComponent<MotionCueDebug>();
+    }
+
+    private void Awake()
+    {
+        BuildPages();
+    }
+
+    private void BuildPages()
+    {
+        System.Func<MotionCueVariant, bool> all = v => true, lines = MotionCueModel.HasLines, a2 = v => v == MotionCueVariant.A2;
+        System.Func<MotionCueVariant, bool> stars = v => !MotionCueModel.HasLines(v);
+        pages = new[] {
+            new[] { new Setting("k", 0.1f, 0f, 1f, () => gain[current], x => gain[current] = x, all),
+                new Setting("threshold", 0.5f, 0.5f, 8f, () => thresholdDeg, x => thresholdDeg = x, lines) },
+            new[] { new Setting("window", 0.1f, 0.2f, 1f, () => windowSeconds, x => windowSeconds = x, lines),
+                new Setting("hold", 0.1f, 0.1f, 1f, () => holdSeconds, x => holdSeconds = x, lines) },
+            new[] { new Setting("depth", 1f, 0f, DepthMetres.Length - 1, () => depthLevel, x => { depthLevel = Mathf.RoundToInt(x); ApplyDepth(); }, all),
+                new Setting("centre", 5f, 20f, 90f, () => centreDeg, x => centreDeg = x, all) },
+            new[] { new Setting("line", 1f, 5f, 25f, () => lineDeg, x => lineDeg = x, lines),
+                new Setting("dot", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines) },
+            new[] { new Setting("cutoff", 0.1f, 0.5f, 3f, () => cutoffHz, x => cutoffHz = x, a2),
+                new Setting("width", 0.1f, 0.1f, 2f, () => lineWidthDeg, x => lineWidthDeg = x, lines) },
+            new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars),
+                new Setting("star", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars) },
+        };
     }
 
     public void Toggle()
@@ -87,7 +130,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         ShowLabel(Describe(), LabelSeconds);
     }
 
-    // B's stars take the heading at this first frame as their frame and, but for the operator's turn, stay in the room
+    // B1's stars take the heading at this first frame as their frame and, but for the operator's turn, stay in the room
     // from here on; the segment's own restarts keep the anchor. Pitch and roll are left out so the grid's poles stay
     // vertical whatever the head did when the variant was switched.
     private void AnchorStars()
@@ -104,58 +147,27 @@ public sealed class MotionCueDebug : MonoBehaviour
         stickAway = true;
         bool upDown = Mathf.Abs(value.y) >= Mathf.Abs(value.x);
         int notches = (upDown ? value.y : value.x) > 0f ? 1 : -1;
-        if (tuning == 1 && upDown) { AdjustGain(notches); }
-        else if (tuning == 1) { AdjustTrigger(notches); }
-        else if (tuning == 2 && upDown) { AdjustDepth(notches); }
-        else if (tuning == 2) { AdjustCentre(notches); }
-        else if (upDown) { AdjustLimit(notches); }
-        else { AdjustSize(notches); }
+        Setting setting = pages[tuning - 1][upDown ? 0 : 1];
+        if (!setting.Uses(Variants[current])) { return; }
+        float changed = Mathf.Clamp(setting.Get() + notches * setting.Notch, setting.Least, setting.Most);
+        // Every notch and bound is a multiple of 0.1, so this only clears float drift.
+        setting.Set(Mathf.Round(changed * 10f) / 10f);
+        Announce();
     }
 
     public void NextTuning()
     {
-        tuning = (tuning + 1) % TuningNames.Length;
+        do { tuning = (tuning + 1) % (pages.Length + 1); } while (tuning != 0 && !PageInUse(tuning));
         Announce();
     }
 
-    public void AdjustTrigger(int notches)
+    private bool PageInUse(int page)
     {
-        thresholdDeg[current] = Mathf.Clamp(thresholdDeg[current] + notches * TriggerNotch, LeastTrigger, MostTrigger);
-        Announce();
-    }
-
-    public void AdjustGain(int notches)
-    {
-        float changed = Mathf.Clamp(hopGain[current] + notches * GainNotch, LeastGain, MostGain);
-        hopGain[current] = Mathf.Round(changed * 100f) / 100f;
-        Announce();
-    }
-
-    public void AdjustDepth(int notches)
-    {
-        depthLevel = Mathf.Clamp(depthLevel + notches, 0, DepthMetres.Length - 1);
-        ApplyDepth();
-        Announce();
-    }
-
-    public void AdjustCentre(int notches)
-    {
-        centreDeg = Mathf.Clamp(centreDeg + notches * DiameterNotch, LeastDiameter, MostDiameter);
-        Announce();
-    }
-
-    public void AdjustLimit(int notches)
-    {
-        if (Variants[current] != MotionCueVariant.A) { return; }
-        offsetLimitDeg = Mathf.Clamp(offsetLimitDeg + notches * LimitNotch, LeastLimit, MostLimit);
-        Announce();
-    }
-
-    public void AdjustSize(int notches)
-    {
-        float changed = Mathf.Clamp(sizeScale + notches * SizeNotch, LeastSize, MostSize);
-        sizeScale = Mathf.Round(changed * 100f) / 100f;
-        Announce();
+        foreach (Setting setting in pages[page - 1])
+        {
+            if (setting.Uses(Variants[current])) { return true; }
+        }
+        return false;
     }
 
     private void Update()
@@ -184,8 +196,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         hudBDown.SetValue(hud, true);
         int index = (int)indexField.GetValue(cam);
         int end = Mathf.Min(segmentEndStep, cam.actionrecord.Numofactions(0) - 3);
-        Vector2 u = Vector2.zero;
-        Vector3 operatorStep = Vector3.zero;
+        Vector3 relative = Vector3.zero, operatorStep = Vector3.zero;
         if (index < segmentStartStep || index >= end) { RestartSegment(); }
         else
         {
@@ -194,7 +205,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             if (rotationValid)
             {
                 Quaternion shown = pacer.Advance(op, arrived, Time.deltaTime);
-                u = MotionCueModel.RelativeStep(prevOp, shown, prevPart, part);
+                relative = MotionCueModel.RelativeStep(prevOp, shown, prevPart, part);
                 operatorStep = MotionCueModel.OperatorStep(prevOp, shown, starAnchor);
                 prevOp = shown;
                 prevPart = part;
@@ -209,12 +220,27 @@ public sealed class MotionCueDebug : MonoBehaviour
             }
             lastIndex = index;
         }
-        model.Frame(Time.deltaTime, u, operatorStep, thresholdDeg[current], hopGain[current], offsetLimitDeg);
+        model.Frame(Time.deltaTime, relative, operatorStep, Rule());
         view.StarSpacing = starSpacingDeg;
-        view.SizeScale = sizeScale;
+        view.DotDeg = dotDeg;
+        view.LineWidthDeg = lineWidthDeg;
+        view.StarDeg = starDeg;
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null), Quaternion.Inverse(starAnchor) * cam.subcamera.transform.rotation,
-            centreDeg);
+            centreDeg, lineDeg);
         if (label.activeSelf && Time.time >= labelUntil) { label.SetActive(false); }
+    }
+
+    private MotionCueRule Rule()
+    {
+        return new MotionCueRule
+        {
+            ThresholdDeg = thresholdDeg,
+            WindowSeconds = windowSeconds,
+            HoldSeconds = holdSeconds,
+            Gain = gain[current],
+            LineDeg = lineDeg,
+            CutoffHz = cutoffHz,
+        };
     }
 
     private static bool Pressed(InputDevice device, InputFeatureUsage<bool> usage, ref bool down)
@@ -253,7 +279,8 @@ public sealed class MotionCueDebug : MonoBehaviour
         active = true;
         RestartSegment();
         AnchorStars();
-        ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, depth and centre, limit and size, nothing", HintSeconds);
+        ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, window and hold, depth and " +
+            "centre, line and dot, T and width, spacing and star, nothing", HintSeconds);
     }
 
     private void Prepare()
@@ -288,6 +315,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private void Show(int variant)
     {
         current = (variant % Variants.Length + Variants.Length) % Variants.Length;
+        if (tuning != 0 && !PageInUse(tuning)) { tuning = 0; }
         ApplyDepth();
         Replay();
     }
@@ -307,7 +335,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         // UI writes no depth, so draw order decides against the camera's own Canvas (order 0) and its panels.
         float panelMetres = Vector3.Dot(near.parent.position - eye.position, eye.forward);
         depthPlane.sortingOrder = metres < panelMetres ? 1 : -1;
-        view.MoveTo(plane, metres);
+        view.MoveTo(plane);
     }
 
     private void RestartSegment()
@@ -323,27 +351,53 @@ public sealed class MotionCueDebug : MonoBehaviour
     {
         string text = Describe();
         ShowLabel(text, LabelSeconds);
-        Debug.Log("MotionCueDebug: " + text);
+        Debug.Log("MotionCueDebug: " + text.Replace("\n", "  "));
     }
 
     private string Describe()
     {
-        string text = Titles[current] + TuningNames[tuning] + "\n";
-        bool stars = Variants[current] == MotionCueVariant.B;
-        // B's threshold and k apply to the operator's turn only.
-        if (stars) { text += "operator "; }
-        text += "threshold " + thresholdDeg[current].ToString("0.#") + " deg  k " + hopGain[current].ToString("0.##") + "  ";
-        if (stars)
+        MotionCueVariant variant = Variants[current];
+        string text = Titles[current] + PageName() + "\n";
+        text += "k " + Number(gain[current]) + (variant == MotionCueVariant.A2 ? " s" : "");
+        if (MotionCueModel.HasLines(variant))
+        {
+            text += "  threshold " + Number(thresholdDeg) + " deg in " + Number(windowSeconds) + " s (" +
+                Number(thresholdDeg / windowSeconds) + " deg/s)  hold " + Number(holdSeconds) + " s";
+        }
+        text += "\n";
+        if (!MotionCueModel.HasLines(variant))
         {
             view.StarSpacing = starSpacingDeg;
             int latitude = view.LatitudeDivisions;
-            string target = MotionCueView.ClampSpacing(starSpacingDeg).ToString("0.#");
-            text += "grid " + view.StarTotal + ", lat " + latitude + " / lon " + (2 * latitude) + " (target " + target +
-                " deg, step " + (180f / latitude).ToString("0.##") + " deg)\n";
+            text += "grid " + view.StarTotal + " (lat " + latitude + " / lon " + (2 * latitude) + ", target " +
+                Number(MotionCueView.ClampSpacing(starSpacingDeg)) + " deg, step " + Number(180f / latitude) + " deg)  star " +
+                Number(starDeg) + " deg\n";
         }
-        else { text += "limit " + offsetLimitDeg.ToString("0") + " deg  "; }
-        return text + "depth " + DepthMetres[depthLevel].ToString("0.0") + " m  centre " + centreDeg.ToString("0") +
-            " deg  size " + (sizeScale * 100f).ToString("0") + "%";
+        else
+        {
+            text += "line " + Number(lineDeg) + " deg, dots at " + Number(centreDeg * 0.5f + lineDeg) + " deg  dot " + Number(dotDeg) +
+                " deg  width " + Number(lineWidthDeg) + " deg";
+            if (variant == MotionCueVariant.A2) { text += "  low-pass " + Number(cutoffHz) + " Hz"; }
+            text += "\n";
+        }
+        return text + "depth " + DepthMetres[depthLevel].ToString("0.0") + " m  centre " + Number(centreDeg) + " deg";
+    }
+
+    private string PageName()
+    {
+        if (tuning == 0) { return ""; }
+        Setting[] page = pages[tuning - 1];
+        return "  [stick up/down: " + NameFor(page[0]) + ", left/right: " + NameFor(page[1]) + "]";
+    }
+
+    private string NameFor(Setting setting)
+    {
+        return setting.Uses(Variants[current]) ? setting.Name : "-";
+    }
+
+    private static string Number(float value)
+    {
+        return value.ToString("0.##");
     }
 
     private void ShowLabel(string text, float seconds)
@@ -364,7 +418,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.sortingOrder = 100;
         var rect = (RectTransform)label.transform;
-        rect.sizeDelta = new Vector2(760f, 300f);
+        rect.sizeDelta = new Vector2(760f, 340f);
         rect.localPosition = new Vector3(0f, 0.21f, 0.8f);
         rect.localScale = Vector3.one * 0.001f;
         label.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.7f);
@@ -377,7 +431,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         textRect.offsetMin = Vector2.zero;
         textRect.offsetMax = Vector2.zero;
         labelText = text.AddComponent<TextMeshProUGUI>();
-        labelText.fontSize = 36f;
+        labelText.fontSize = 30f;
         labelText.alignment = TextAlignmentOptions.Center;
         labelText.color = Color.white;
         label.SetActive(false);
@@ -446,104 +500,154 @@ public sealed class OperatorPacer
     }
 }
 
-// The rules of one cue, without drawing, run once per rendered frame. Offsets are degrees, x right and y up, in the
-// direction the line tips move, which is against the picture's flow. A's lines move by gain times the relative view
-// change, B's stars by gain times the operator's own turn, both only from a trigger until the hold runs out and without
-// smoothing; B's stars also turn against the head in full, all the time (MotionCueView.Place).
+// The values a MotionCueModel needs each frame. Angles are degrees, times seconds.
+public struct MotionCueRule
+{
+    public float ThresholdDeg, WindowSeconds, HoldSeconds;   // A1's and A2's lines, see MotionCueModel.Frame
+    // k. A1: line degrees per degree of relative turn. A2: line degrees per degree a second of relative speed, so in
+    // seconds. Stars: their turn per degree of the operator's turn.
+    public float Gain;
+    public float LineDeg;   // A1's and A2's tips stay within this of their dots
+    // A2's second-order Butterworth low-pass on the speed. The replay's steps and repeated frames put most of their
+    // unevenness above 3 Hz and the operator's turns sit mostly under 1 Hz (docs/cue-optimization.md); a lower cutoff
+    // twitches less and lags more.
+    public float CutoffHz;
+}
+
+// The rules of one cue, without drawing, run once per rendered frame. Turns are rotation vectors: the axis times the
+// angle in degrees, in view coordinates unless said otherwise. A1's and A2's eight lines are parallel and equally long and
+// point where the relative turn carries the view centre, which is against the picture's flow; roll leaves it in place.
+// A1 is a turn cue: gain times that shift added up since the lines came on. A2 is a speed cue: gain times its speed. B1's
+// stars turn against the head in full (MotionCueView.Place) and by gain times the operator's own turn, both all the time,
+// with no gate and no smoothing: in the participant's view they move by k times the operator's turn less the head's.
 public sealed class MotionCueModel
 {
-    // A cue comes on while the rotation within the last WindowSeconds reaches the threshold and goes off HoldSeconds
-    // after it falls below. The window spans at least two picture updates at 12 to 15 FPS, so replay and live data
-    // need no separate handling.
-    public const float WindowSeconds = 0.2f, HoldSeconds = 0.3f;
-    private const float TipShare = 0.8f;
-
     public MotionCueVariant Variant { get; private set; }
-    public bool Shown { get; private set; }       // A's lines are out
-    public Vector2 Offset { get; private set; }   // A's line tips
-    public float ReachDeg { get; private set; }   // how far Offset may go
-    public Quaternion StarTurn { get; private set; }   // B's star sphere, turned in the star anchor's coordinates
+    public bool Shown { get; private set; }       // A1's and A2's lines are out
+    public Vector2 Tip { get; private set; }   // the lines' run from dot to tip, x right and y up, in degrees
+    public Quaternion StarTurn { get; private set; }   // the star sphere, turned in the star anchor's coordinates
 
     private readonly Queue<KeyValuePair<float, Vector3>> recent = new Queue<KeyValuePair<float, Vector3>>();
+    private const float LongestPiece = 1f / 240f;   // A2's low-pass is stepped in pieces no longer than this
+    private Vector2 speed, speedRate;   // A2's low-passed speed in degrees a second, and its rate of change
     private float time, lastAbove;
 
-    // Relative view change between two samples as a vector: its length is the angle between the two view
-    // changes in degrees, its direction the canvas direction, combined as in VRHostCameraControl.ChangetheDotPosition.
-    public static Vector2 RelativeStep(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part)
+    public static bool HasLines(MotionCueVariant variant)
+    {
+        return variant == MotionCueVariant.A1 || variant == MotionCueVariant.A2;
+    }
+
+    // How the operator's picture turned in the participant's view between two samples, about all three axes. The two
+    // view changes are combined as in VRHostCameraControl.ChangetheDotPosition.
+    public static Vector3 RelativeStep(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part)
     {
         Quaternion partDelta = Quaternion.Inverse(prevPart) * part;
         Quaternion opDelta = Quaternion.Inverse(prevOp) * op;
-        float angleDeg = Vector3.Angle(partDelta * Vector3.forward, opDelta * Vector3.forward);
-        Vector3 f = Quaternion.Inverse(partDelta) * opDelta * Vector3.forward;
-        f.z = 0;
-        f.Normalize();
-        return new Vector2(f.x, f.y) * angleDeg;
+        return TurnVector(Quaternion.Inverse(partDelta) * opDelta);
     }
 
-    // The operator's turn between two world rotations as a rotation vector in degrees, about axes fixed to anchor (the
-    // star anchor), so neither the gating nor the accumulated turn changes when the participant turns.
+    // The operator's turn between two world rotations, about axes fixed to anchor (the star anchor), so neither the
+    // star sphere's turn nor anything else here changes when the participant turns.
     public static Vector3 OperatorStep(Quaternion previous, Quaternion current, Quaternion anchor)
     {
-        Quaternion q = Quaternion.Normalize(Quaternion.Inverse(anchor) * current * Quaternion.Inverse(previous) * anchor);
+        return TurnVector(Quaternion.Inverse(anchor) * current * Quaternion.Inverse(previous) * anchor);
+    }
+
+    // A rotation as a rotation vector, the shorter way round.
+    public static Vector3 TurnVector(Quaternion q)
+    {
+        q = Quaternion.Normalize(q);
         Vector3 axis = new Vector3(q.x, q.y, q.z) * (q.w < 0f ? -1f : 1f);
         float length = axis.magnitude;
         if (length == 0f) { return Vector3.zero; }
         return axis * (2f * Mathf.Atan2(length, Mathf.Abs(q.w)) * Mathf.Rad2Deg / length);
     }
 
+    // Where a small turn carries the view centre, in degrees, x right and y up: a turn about y moves it sideways, one
+    // about x up or down, one about the view axis not at all.
+    public static Vector2 CentreShift(Vector3 turn)
+    {
+        return new Vector2(turn.y, -turn.x);
+    }
+
     public void Begin(MotionCueVariant variant)
     {
         Variant = variant;
         Shown = false;
-        Offset = Vector2.zero;
+        Tip = Vector2.zero;
         StarTurn = Quaternion.identity;
         recent.Clear();
+        speed = speedRate = Vector2.zero;
         time = 0f;
-        lastAbove = -HoldSeconds;
+        lastAbove = float.NegativeInfinity;
     }
 
-    // u: relative view change since the last frame, A's input. operatorStep: the operator's own turn since then
-    // (OperatorStep), B's input. thresholdDeg: the rotation within the last WindowSeconds that brings the cue on. gain:
-    // cue movement / rotation. limitDeg: A's line tips stop at TipShare of it. The window adds up the frames' changes,
-    // which stands for the net rotation as the angles are small.
-    public void Frame(float dt, Vector2 u, Vector3 operatorStep, float thresholdDeg, float gain, float limitDeg)
+    // relative: the relative turn since the last frame (RelativeStep), what the lines show. operatorStep: the operator's
+    // own turn since then (OperatorStep), what the stars add k of. The lines come on while the relative turn within the
+    // last WindowSeconds reaches ThresholdDeg and go off HoldSeconds after it falls below. The window adds up the frames'
+    // turns, which stands for the net turn as the angles are small, so turning back and forth within it cancels.
+    public void Frame(float dt, Vector3 relative, Vector3 operatorStep, MotionCueRule rule)
     {
         time += dt;
-        Vector3 step = Variant == MotionCueVariant.B ? operatorStep : new Vector3(u.x, u.y, 0f);
-        recent.Enqueue(new KeyValuePair<float, Vector3>(time, step));
-        while (recent.Peek().Key <= time - WindowSeconds) { recent.Dequeue(); }
-        Vector3 window = Vector3.zero;
-        foreach (KeyValuePair<float, Vector3> change in recent) { window += change.Value; }
-        float turned = window.magnitude;
-        bool above = turned > 0f && turned >= thresholdDeg;
-        if (above) { lastAbove = time; }
-        bool held = time - lastAbove < HoldSeconds;
-
-        if (Variant == MotionCueVariant.A)
+        if (!HasLines(Variant))
         {
-            ShowWhileHeld(above, held);
-            ReachDeg = limitDeg * TipShare;
-            if (Shown) { Offset = Vector2.ClampMagnitude(Offset + u * gain, ReachDeg); }
+            float angle = operatorStep.magnitude;
+            if (angle > 0f)
+            {
+                StarTurn = Quaternion.Normalize(Quaternion.AngleAxis(angle * rule.Gain, operatorStep / angle) * StarTurn);
+            }
             return;
         }
-        float angle = operatorStep.magnitude;
-        if (held && angle > 0f)
+        recent.Enqueue(new KeyValuePair<float, Vector3>(time, relative));
+        while (recent.Count > 1 && recent.Peek().Key <= time - rule.WindowSeconds) { recent.Dequeue(); }
+        float turned = Since(time - rule.WindowSeconds).magnitude;
+        bool above = turned > 0f && turned >= rule.ThresholdDeg;
+        if (above) { lastAbove = time; }
+        bool held = time - lastAbove < rule.HoldSeconds;
+        // A2's low-pass runs while the lines are off too, so it is settled when they come on.
+        if (Variant == MotionCueVariant.A2 && dt > 0f) { LowPass(CentreShift(relative) / dt, rule.CutoffHz, dt); }
+        ShowWhileHeld(above, held);
+        if (!Shown) { return; }
+        // A1 adds up from the moment the lines came on and stops at the limit.
+        Vector2 tip = Variant == MotionCueVariant.A1 ? Tip + CentreShift(relative) * rule.Gain : speed * rule.Gain;
+        Tip = Vector2.ClampMagnitude(tip, rule.LineDeg);
+    }
+
+    private Vector3 Since(float start)
+    {
+        Vector3 sum = Vector3.zero;
+        foreach (KeyValuePair<float, Vector3> change in recent)
         {
-            StarTurn = Quaternion.Normalize(Quaternion.AngleAxis(angle * gain, operatorStep / angle) * StarTurn);
+            if (change.Key > start) { sum += change.Value; }
+        }
+        return sum;
+    }
+
+    // Second-order Butterworth, stepped semi-implicitly: the rate of change of speedRate is
+    // w^2 (input - speed) - sqrt(2) w speedRate, with w the cutoff in radians a second.
+    private void LowPass(Vector2 input, float cutoffHz, float dt)
+    {
+        float w = 2f * Mathf.PI * cutoffHz;
+        int pieces = Mathf.Max(1, Mathf.CeilToInt(dt / LongestPiece));
+        float h = dt / pieces;
+        for (int i = 0; i < pieces; i++)
+        {
+            speedRate += (w * w * (input - speed) - Mathf.Sqrt(2f) * w * speedRate) * h;
+            speed += speedRate * h;
         }
     }
 
-    // A's lines: on at the threshold, starting from their dots; off once the hold runs out.
+    // A1's and A2's lines: on at the threshold, starting from their dots; off once the hold runs out.
     private void ShowWhileHeld(bool above, bool held)
     {
         if (above && !Shown)
         {
             Shown = true;
-            Offset = Vector2.zero;
+            Tip = Vector2.zero;
         }
         else if (Shown && !held)
         {
-            Offset = Vector2.zero;
+            Tip = Vector2.zero;
             Shown = false;
         }
     }
@@ -556,30 +660,33 @@ public sealed class MotionCueModel
     }
 }
 
-// Draws a MotionCueModel on the dot plane (Image_Mask1, or a scaled copy of it, see MoveTo) in canvas units. The images
-// are created once and reused.
+// Draws a MotionCueModel on the cue plane (Image_Mask1, or a scaled copy of it, see MoveTo). Marks are placed as
+// directions and projected onto the plane, so positions, lengths and sizes are visual angles wherever they are: the
+// flat plane stretches a small angle away from its centre by 1/cos^2 outward and 1/cos sideways. Angles from the centre
+// are seen from midway between the eyes. Stars are not on the plane but on a sphere around the eye with the plane's
+// distance as its radius, each facing the eye, as in a real star field: the same size and round everywhere, at the same
+// distance for both eyes. The images are created once and reused.
 public sealed class MotionCueView
 {
-    private const float PlaneZ = -2f, DotSize = 10f, LineWidth = 1.8f;
-    private const float SmallestDot = 0.03f;
-    // B's grid covers the whole sphere, turned against the head and by the cue, so no turn ever reaches an edge. No
-    // star inside the clear circle, the centre diameter as both eyes see it together; stars grow from nothing at its
-    // edge to full size StarFadeDeg further out. StarsPrepared images are made up front, more than the default spacing
-    // draws (about 250); finer grids add what they need.
+    private const float PlaneZ = -2f, SmallestStar = 0.03f;
+    // The star grid covers the whole sphere, turned against the head and by the cue, so no turn ever reaches an edge.
+    // No star inside the clear circle; stars grow from nothing at its edge to full size StarFadeDeg further out.
+    // StarsPrepared images are made up front, more than the default spacing draws (about 250); finer grids add what
+    // they need.
     private const int StarsPrepared = 400;
     private const float LeastSpacingDeg = 6f, MostSpacingDeg = 20f;
-    private const float StarSize = 6f, StarFadeDeg = 5f, StarOuterDeg = 75f;
-    private const float EyeOffsetMetres = 0.032f;   // half of a 64 mm interpupillary distance
+    private const float StarFadeDeg = 5f, StarOuterDeg = 75f, NearestPlaneCos = 0.1f;
     private static readonly float CosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad);
     // Lines behind dots and stars.
     private readonly Image[] lines = new Image[8], dots = new Image[8];
     private readonly List<Image> stars = new List<Image>(StarsPrepared);
-    private readonly Vector2[] octagon = new Vector2[8];   // unit vectors
     private int linesUsed, dotsUsed, starsUsed;
-    private float planeShift, clearTan;   // each eye's sideways offset seen on the plane, and the clear radius, in tan
-    private float sizeScale = 1f;
+    private float unitsPerTan;   // also the eye's distance from the plane in the plane's own units
     private Vector3[] starField;
     public int LatitudeDivisions { get; private set; }
+    public float DotDeg { get; set; }
+    public float LineWidthDeg { get; set; }
+    public float StarDeg { get; set; }
 
     public static float ClampSpacing(float deg)
     {
@@ -600,8 +707,6 @@ public sealed class MotionCueView
 
     public int StarTotal { get { return starField.Length; } }
 
-    public float SizeScale { set { sizeScale = value; } }
-
     public MotionCueView(Transform plane, Image dotPrefab)
     {
         for (int i = 0; i < lines.Length; i++) { lines[i] = NewImage(plane, "CueLine", Color.white); }
@@ -612,11 +717,6 @@ public sealed class MotionCueView
             dots[i].enabled = false;
         }
         for (int i = 0; i < StarsPrepared; i++) { AddStar(dotPrefab, plane); }
-        for (int i = 0; i < octagon.Length; i++)
-        {
-            float a = i * 45f * Mathf.Deg2Rad;
-            octagon[i] = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
-        }
     }
 
     private void AddStar(Image prefab, Transform plane)
@@ -633,24 +733,22 @@ public sealed class MotionCueView
         HideUnused();
     }
 
-    // Each eye sees the plane from EyeOffsetMetres to the side, which on a plane d away shifts what it sees by
-    // EyeOffsetMetres / d in tan; PutStar keeps the stars out of the clear circle for both eyes.
-    public void MoveTo(Transform plane, float metres)
+    public void MoveTo(Transform plane)
     {
         foreach (Image[] group in new[] { lines, dots })
         {
             foreach (Image image in group) { image.transform.SetParent(plane, false); }
         }
         foreach (Image star in stars) { star.transform.SetParent(plane, false); }
-        planeShift = EyeOffsetMetres / metres;
     }
 
     // headTurn: the participant's head rotation since the star anchor was set. centreDeg: the diameter of the cue-free
-    // centre, see Place.
-    public void Draw(MotionCueModel cue, float unitsPerTan, Quaternion headTurn, float centreDeg)
+    // centre. lineDeg: A1's and A2's longest line.
+    public void Draw(MotionCueModel cue, float unitsPerTan, Quaternion headTurn, float centreDeg, float lineDeg)
     {
         linesUsed = dotsUsed = starsUsed = 0;
-        if (unitsPerTan > 0f) { Place(cue, unitsPerTan, unitsPerTan * Mathf.Deg2Rad, headTurn, centreDeg); }
+        this.unitsPerTan = unitsPerTan;
+        if (unitsPerTan > 0f) { Place(cue, headTurn, centreDeg * 0.5f, lineDeg); }
         HideUnused();
     }
 
@@ -677,66 +775,83 @@ public sealed class MotionCueView
         return points;
     }
 
-    // The cue-free centre is a circle of centreDeg that no mark enters: A's dots sit outside it by the lines' reach
-    // (MotionCueModel.ReachDeg), and B's stars stay out of it for both eyes (PutStar).
-    private void Place(MotionCueModel cue, float unitsPerTan, float unitsPerDeg, Quaternion headTurn, float centreDeg)
+    // No mark enters the clear circle of radius clearDeg. A1's and A2's dots sit lineDeg outside it and a line is at
+    // most lineDeg long; the stars are left out inside it.
+    private void Place(MotionCueModel cue, Quaternion headTurn, float clearDeg, float lineDeg)
     {
-        float halfTan = Mathf.Tan(centreDeg * 0.5f * Mathf.Deg2Rad);
-        clearTan = halfTan;
-        if (cue.Variant == MotionCueVariant.B)
+        if (!MotionCueModel.HasLines(cue.Variant))
         {
-            PutStars(Quaternion.Inverse(headTurn) * cue.StarTurn, unitsPerTan);
+            PutStars(Quaternion.Inverse(headTurn) * cue.StarTurn, clearDeg);
             return;
         }
-        float homeScale = (halfTan + cue.ReachDeg * Mathf.Deg2Rad) * unitsPerTan;
-        Vector2 tip = cue.Offset * unitsPerDeg;
-        foreach (Vector2 h in octagon)
+        float length = cue.Tip.magnitude, off = (clearDeg + lineDeg) * Mathf.Deg2Rad;
+        for (int i = 0; i < dots.Length; i++)
         {
-            if (cue.Shown) { PutLine(lines[linesUsed++], h * homeScale, h * homeScale + tip, LineWidth * sizeScale); }
-            PutDot(h * homeScale, DotSize * sizeScale);
+            float around = i * 45f * Mathf.Deg2Rad;
+            Vector3 dot = new Vector3(Mathf.Sin(off) * Mathf.Cos(around), Mathf.Sin(off) * Mathf.Sin(around), Mathf.Cos(off));
+            if (cue.Shown && length > 0f) { PutLine(dot, Along(dot, cue.Tip / length, length)); }
+            PutMark(dots[dotsUsed++], dot, DotDeg);
         }
     }
 
-    private void PutDot(Vector2 position, float size)
+    // The direction deg away from the unit direction from, heading the way heading points on the plane. Each line keeps
+    // that heading all along as it is a great circle, so lines with the same heading are parallel on the plane.
+    private static Vector3 Along(Vector3 from, Vector2 heading, float deg)
     {
-        Image dot = dots[dotsUsed++];
-        dot.rectTransform.localPosition = new Vector3(position.x, position.y, PlaneZ);
-        dot.rectTransform.sizeDelta = new Vector2(size, size);
-        dot.enabled = true;
+        Vector3 flat = new Vector3(heading.x, heading.y, 0f);
+        Vector3 tangent = (flat - Vector3.Dot(flat, from) * from).normalized;
+        float rad = deg * Mathf.Deg2Rad;
+        return from * Mathf.Cos(rad) + tangent * Mathf.Sin(rad);
     }
 
-    // turn: the star sphere's rotation into view coordinates.
-    private void PutStars(Quaternion turn, float unitsPerTan)
+    // turn: the star sphere's rotation into view coordinates. Each star sits at its direction on the sphere, which in the
+    // plane's coordinates has the eye at (0, 0, -unitsPerTan), and faces the eye.
+    private void PutStars(Quaternion turn, float clearDeg)
     {
         foreach (Vector3 s in starField)
         {
             Vector3 d = turn * s;   // a unit vector, so d.z is the cosine of its angle from the view centre
-            if (d.z >= CosOuter) { PutStar(new Vector2(d.x, d.y) / d.z, unitsPerTan); }
+            if (d.z < CosOuter) { continue; }
+            float beyondDeg = Mathf.Acos(Mathf.Min(d.z, 1f)) * Mathf.Rad2Deg - clearDeg;
+            if (beyondDeg <= 0f) { continue; }
+            float scale = MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg);
+            if (scale <= SmallestStar) { continue; }
+            if (starsUsed == stars.Count) { AddStar(stars[0], stars[0].transform.parent); }
+            Image star = stars[starsUsed++];
+            star.rectTransform.localPosition = (d - Vector3.forward) * unitsPerTan;
+            star.rectTransform.localRotation = Quaternion.LookRotation(d);
+            star.rectTransform.sizeDelta = Vector2.one * (StarDeg * scale * Mathf.Deg2Rad * unitsPerTan);
+            star.enabled = true;
         }
     }
 
-    // tan: the star's place on the plane in tan(angle). The eye that sees it nearer the centre decides: no star where
-    // that eye would see it inside the clear circle, and with a fade its size follows EdgeScale of how many degrees
-    // beyond the circle that eye sees it.
-    private void PutStar(Vector2 tan, float unitsPerTan)
+    private Vector2 OnPlane(Vector3 d)
     {
-        float seen = new Vector2(Mathf.Abs(Mathf.Abs(tan.x) - planeShift), tan.y).magnitude;
-        float beyondDeg = (Mathf.Atan(seen) - Mathf.Atan(clearTan)) * Mathf.Rad2Deg;
-        if (beyondDeg <= 0f) { return; }
-        float scale = MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg);
-        if (scale <= SmallestDot) { return; }
-        if (starsUsed == stars.Count) { AddStar(stars[0], stars[0].transform.parent); }
-        Image star = stars[starsUsed++];
-        star.rectTransform.localPosition = new Vector3(tan.x * unitsPerTan, tan.y * unitsPerTan, PlaneZ);
-        star.rectTransform.sizeDelta = Vector2.one * (StarSize * scale * sizeScale);
-        star.enabled = true;
+        return new Vector2(d.x, d.y) * (unitsPerTan / d.z);
     }
 
-    private static void PutLine(Image line, Vector2 from, Vector2 to, float width)
+    // A round mark sizeDeg across at the unit direction d: on the plane an ellipse with its long axis pointing outward.
+    private void PutMark(Image mark, Vector3 d, float sizeDeg)
     {
-        Vector2 d = to - from;
-        Vector2 middle = (from + to) * 0.5f;
-        line.rectTransform.localPosition = new Vector3(middle.x, middle.y, PlaneZ);
+        Vector2 at = OnPlane(d);
+        float across = sizeDeg * Mathf.Deg2Rad * unitsPerTan / d.z;
+        mark.rectTransform.localPosition = new Vector3(at.x, at.y, PlaneZ);
+        mark.rectTransform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(at.y, at.x) * Mathf.Rad2Deg);
+        mark.rectTransform.sizeDelta = new Vector2(across / d.z, across);
+        mark.enabled = true;
+    }
+
+    // A straight line on the plane is a great circle, the shortest way from dot to tip. Its width is measured across it
+    // at its middle.
+    private void PutLine(Vector3 from, Vector3 to)
+    {
+        Vector3 across = Vector3.Cross(from, to);
+        if (across.sqrMagnitude < 1e-10f || to.z < NearestPlaneCos) { return; }
+        Vector3 middle = (from + to).normalized, side = across.normalized * (LineWidthDeg * 0.5f * Mathf.Deg2Rad);
+        float width = (OnPlane((middle + side).normalized) - OnPlane((middle - side).normalized)).magnitude;
+        Vector2 a = OnPlane(from), b = OnPlane(to), d = b - a, centre = (a + b) * 0.5f;
+        Image line = lines[linesUsed++];
+        line.rectTransform.localPosition = new Vector3(centre.x, centre.y, PlaneZ);
         line.rectTransform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg);
         line.rectTransform.sizeDelta = new Vector2(d.magnitude, width);
         line.enabled = true;
