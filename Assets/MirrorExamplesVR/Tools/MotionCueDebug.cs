@@ -8,9 +8,9 @@ using UnityEngine.UI;
 using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug: A1 and A2 parallel white lines from fixed dots on an octagon, A1 showing the
-// relative turn since the lines came on, A2 the relative speed through a low-pass; B1 a latitude-longitude star sphere
-// around the eye, fixed in the room and turned by k times the operator's own motion all the time. Rules, parameters and
-// reasons: docs/motion-cue-designs.md.
+// relative turn since the low-passed relative speed reached a threshold, A2 that speed itself; B1 a latitude-longitude
+// star sphere around the eye, fixed in the room and turned by k times the operator's own motion all the time. Rules,
+// parameters and reasons: docs/motion-cue-designs.md.
 public enum MotionCueVariant { A1, A2, B1 }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
@@ -24,8 +24,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     // by the variants that use it. Angles are degrees of visual angle, times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
     public float[] gain = { 0.6f, 0.3f, 0.6f };   // k per variant, see MotionCueRule; A2's in seconds
-    public float thresholdDeg = 2f, windowSeconds = 0.2f, holdSeconds = 0.3f;   // A1's and A2's lines, see MotionCueModel.Frame
-    public float cutoffHz = 1f;   // A2's low-pass, see MotionCueRule
+    public float thresholdDegPerSec = 8f;   // A1's lines, see MotionCueRule
+    public float cutoffHz = 1f;   // the low-pass on the relative speed, A1's test and A2's line, see MotionCueRule
     public int depthLevel = 2;   // index into DepthMetres
     public float centreDeg = 50f;   // diameter of the cue-free centre, see MotionCueView.Place
     public float lineDeg = 12f;   // A1's and A2's longest line
@@ -42,6 +42,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private static readonly string[] Titles = {
         "A1 lines, turn since on", "A2 lines, low-passed speed", "B1 star sphere following the operator" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
+    private static readonly Setting NoSetting = new Setting("-", 0f, 0f, 0f, () => 0f, x => { }, v => false);
 
     private readonly MotionCueModel model = new MotionCueModel();
     private readonly OperatorPacer pacer = new OperatorPacer();
@@ -97,19 +98,16 @@ public sealed class MotionCueDebug : MonoBehaviour
 
     private void BuildPages()
     {
-        System.Func<MotionCueVariant, bool> all = v => true, lines = MotionCueModel.HasLines, a2 = v => v == MotionCueVariant.A2;
+        System.Func<MotionCueVariant, bool> all = v => true, lines = MotionCueModel.HasLines, a1 = v => v == MotionCueVariant.A1;
         System.Func<MotionCueVariant, bool> stars = v => !MotionCueModel.HasLines(v);
         pages = new[] {
             new[] { new Setting("k", 0.1f, 0f, 1f, () => gain[current], x => gain[current] = x, all),
-                new Setting("threshold", 0.5f, 0.5f, 8f, () => thresholdDeg, x => thresholdDeg = x, lines) },
-            new[] { new Setting("window", 0.1f, 0.2f, 1f, () => windowSeconds, x => windowSeconds = x, lines),
-                new Setting("hold", 0.1f, 0.1f, 1f, () => holdSeconds, x => holdSeconds = x, lines) },
+                new Setting("threshold", 1f, 1f, 30f, () => thresholdDegPerSec, x => thresholdDegPerSec = x, a1) },
             new[] { new Setting("depth", 1f, 0f, DepthMetres.Length - 1, () => depthLevel, x => { depthLevel = Mathf.RoundToInt(x); ApplyDepth(); }, all),
                 new Setting("centre", 5f, 20f, 90f, () => centreDeg, x => centreDeg = x, all) },
             new[] { new Setting("line", 1f, 5f, 25f, () => lineDeg, x => lineDeg = x, lines),
                 new Setting("dot", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines) },
-            new[] { new Setting("cutoff", 0.1f, 0.5f, 3f, () => cutoffHz, x => cutoffHz = x, a2),
-                new Setting("-", 0f, 0f, 0f, () => 0f, x => { }, v => false) },
+            new[] { new Setting("cutoff", 0.1f, 0.5f, 3f, () => cutoffHz, x => cutoffHz = x, lines), NoSetting },
             new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars),
                 new Setting("star", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars) },
         };
@@ -236,9 +234,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     {
         return new MotionCueRule
         {
-            ThresholdDeg = thresholdDeg,
-            WindowSeconds = windowSeconds,
-            HoldSeconds = holdSeconds,
+            ThresholdDegPerSec = thresholdDegPerSec,
             Gain = gain[current],
             LineDeg = lineDeg,
             CutoffHz = cutoffHz,
@@ -361,11 +357,8 @@ public sealed class MotionCueDebug : MonoBehaviour
         MotionCueVariant variant = Variants[current];
         string text = Titles[current] + PageName() + "\n";
         text += "k " + Number(gain[current]) + (variant == MotionCueVariant.A2 ? " s" : "");
-        if (MotionCueModel.HasLines(variant))
-        {
-            text += "  threshold " + Number(thresholdDeg) + " deg in " + Number(windowSeconds) + " s (" +
-                Number(thresholdDeg / windowSeconds) + " deg/s)  hold " + Number(holdSeconds) + " s";
-        }
+        if (variant == MotionCueVariant.A1) { text += "  threshold " + Number(thresholdDegPerSec) + " deg/s"; }
+        if (MotionCueModel.HasLines(variant)) { text += "  low-pass " + Number(cutoffHz) + " Hz"; }
         text += "\n";
         if (!MotionCueModel.HasLines(variant))
         {
@@ -378,9 +371,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         else
         {
             text += "line " + Number(lineDeg) + " deg, dots at " + Number(centreDeg * 0.5f + lineDeg) + " deg  dot " + Number(dotDeg) +
-                " deg  width " + Number(dotDeg * DotRingFraction) + " deg";
-            if (variant == MotionCueVariant.A2) { text += "  low-pass " + Number(cutoffHz) + " Hz"; }
-            text += "\n";
+                " deg  width " + Number(dotDeg * DotRingFraction) + " deg\n";
         }
         return text + "depth " + DepthMetres[depthLevel].ToString("0.0") + " m  centre " + Number(centreDeg) + " deg";
     }
@@ -505,21 +496,24 @@ public sealed class OperatorPacer
 // The values a MotionCueModel needs each frame. Angles are degrees, times seconds.
 public struct MotionCueRule
 {
-    public float ThresholdDeg, WindowSeconds, HoldSeconds;   // A1's and A2's lines, see MotionCueModel.Frame
+    // A1's lines are out while the low-passed relative speed is at least this many degrees a second.
+    public float ThresholdDegPerSec;
     // k. A1: line degrees per degree of relative turn. A2: line degrees per degree a second of relative speed, so in
     // seconds. Stars: their turn per degree of the operator's turn.
     public float Gain;
     public float LineDeg;   // A1's and A2's tips stay within this of their dots
-    // A2's second-order Butterworth low-pass on the speed. The replay's steps and repeated frames put most of their
-    // unevenness above 3 Hz and the operator's turns sit mostly under 1 Hz (docs/cue-optimization.md); a lower cutoff
-    // twitches less and lags more.
+    // The second-order Butterworth low-pass on the relative speed that A1 tests and A2 shows. The replay's steps and
+    // repeated frames put most of their unevenness above 3 Hz and the operator's turns sit mostly under 1 Hz
+    // (docs/cue-optimization.md); a lower cutoff twitches less and lags more.
     public float CutoffHz;
 }
 
 // The rules of one cue, without drawing, run once per rendered frame. Turns are rotation vectors: the axis times the
 // angle in degrees, in view coordinates unless said otherwise. A1's and A2's eight lines are parallel and equally long and
 // point where the relative turn carries the view centre, which is against the picture's flow; roll leaves it in place.
-// A1 is a turn cue: gain times that shift added up since the lines came on. A2 is a speed cue: gain times its speed. B1's
+// Its speed, low-passed, is the one signal both use. A1 is a turn cue: while that speed is at least the threshold, gain
+// times the shift added up since it got there. A2 is a speed cue: gain times that speed, all the time, with no gate; the
+// dot covers any line shorter than its radius. B1's
 // stars turn against the head in full (MotionCueView.Place) and by gain times the operator's own turn, both all the time,
 // with no gate and no smoothing: in the participant's view they move by k times the operator's turn less the head's.
 public sealed class MotionCueModel
@@ -529,10 +523,8 @@ public sealed class MotionCueModel
     public Vector2 Tip { get; private set; }   // the lines' run from dot to tip, x right and y up, in degrees
     public Quaternion StarTurn { get; private set; }   // the star sphere, turned in the star anchor's coordinates
 
-    private readonly Queue<KeyValuePair<float, Vector3>> recent = new Queue<KeyValuePair<float, Vector3>>();
-    private const float LongestPiece = 1f / 240f;   // A2's low-pass is stepped in pieces no longer than this
-    private Vector2 speed, speedRate;   // A2's low-passed speed in degrees a second, and its rate of change
-    private float time, lastAbove;
+    private const float LongestPiece = 1f / 240f;   // the low-pass is stepped in pieces no longer than this
+    private Vector2 speed, speedRate;   // the low-passed relative speed in degrees a second, and its rate of change
 
     public static bool HasLines(MotionCueVariant variant)
     {
@@ -578,19 +570,13 @@ public sealed class MotionCueModel
         Shown = false;
         Tip = Vector2.zero;
         StarTurn = Quaternion.identity;
-        recent.Clear();
         speed = speedRate = Vector2.zero;
-        time = 0f;
-        lastAbove = float.NegativeInfinity;
     }
 
     // relative: the relative turn since the last frame (RelativeStep), what the lines show. operatorStep: the operator's
-    // own turn since then (OperatorStep), what the stars add k of. The lines come on while the relative turn within the
-    // last WindowSeconds reaches ThresholdDeg and go off HoldSeconds after it falls below. The window adds up the frames'
-    // turns, which stands for the net turn as the angles are small, so turning back and forth within it cancels.
+    // own turn since then (OperatorStep), what the stars add k of.
     public void Frame(float dt, Vector3 relative, Vector3 operatorStep, MotionCueRule rule)
     {
-        time += dt;
         if (!HasLines(Variant))
         {
             float angle = operatorStep.magnitude;
@@ -600,29 +586,19 @@ public sealed class MotionCueModel
             }
             return;
         }
-        recent.Enqueue(new KeyValuePair<float, Vector3>(time, relative));
-        while (recent.Count > 1 && recent.Peek().Key <= time - rule.WindowSeconds) { recent.Dequeue(); }
-        float turned = Since(time - rule.WindowSeconds).magnitude;
-        bool above = turned > 0f && turned >= rule.ThresholdDeg;
-        if (above) { lastAbove = time; }
-        bool held = time - lastAbove < rule.HoldSeconds;
-        // A2's low-pass runs while the lines are off too, so it is settled when they come on.
-        if (Variant == MotionCueVariant.A2 && dt > 0f) { LowPass(CentreShift(relative) / dt, rule.CutoffHz, dt); }
-        ShowWhileHeld(above, held);
-        if (!Shown) { return; }
-        // A1 adds up from the moment the lines came on and stops at the limit.
-        Vector2 tip = Variant == MotionCueVariant.A1 ? Tip + CentreShift(relative) * rule.Gain : speed * rule.Gain;
-        Tip = Vector2.ClampMagnitude(tip, rule.LineDeg);
-    }
-
-    private Vector3 Since(float start)
-    {
-        Vector3 sum = Vector3.zero;
-        foreach (KeyValuePair<float, Vector3> change in recent)
+        Vector2 shift = CentreShift(relative);
+        if (dt > 0f) { LowPass(shift / dt, rule.CutoffHz, dt); }
+        if (Variant == MotionCueVariant.A2)
         {
-            if (change.Key > start) { sum += change.Value; }
+            Shown = true;
+            Tip = Vector2.ClampMagnitude(speed * rule.Gain, rule.LineDeg);
+            return;
         }
-        return sum;
+        // A1 starts from its dots each time the speed gets to the threshold, adds up until it drops below, and stops at
+        // the limit.
+        bool above = speed.magnitude >= rule.ThresholdDegPerSec;
+        Tip = above ? Vector2.ClampMagnitude((Shown ? Tip : Vector2.zero) + shift * rule.Gain, rule.LineDeg) : Vector2.zero;
+        Shown = above;
     }
 
     // Second-order Butterworth, stepped semi-implicitly: the rate of change of speedRate is
@@ -636,21 +612,6 @@ public sealed class MotionCueModel
         {
             speedRate += (w * w * (input - speed) - Mathf.Sqrt(2f) * w * speedRate) * h;
             speed += speedRate * h;
-        }
-    }
-
-    // A1's and A2's lines: on at the threshold, starting from their dots; off once the hold runs out.
-    private void ShowWhileHeld(bool above, bool held)
-    {
-        if (above && !Shown)
-        {
-            Shown = true;
-            Tip = Vector2.zero;
-        }
-        else if (Shown && !held)
-        {
-            Tip = Vector2.zero;
-            Shown = false;
         }
     }
 
