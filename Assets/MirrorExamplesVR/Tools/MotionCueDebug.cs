@@ -9,21 +9,25 @@ using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug: A1 and A2 parallel white lines from fixed dots on an octagon, A1 showing the
 // relative turn since the low-passed relative speed reached a threshold, A2 that speed itself; B1 a latitude-longitude
-// star sphere around the eye, fixed in the room and turned by k times the operator's own motion all the time. Rules,
-// parameters and reasons: docs/motion-cue-designs.md.
-public enum MotionCueVariant { A1, A2, B1 }
+// star sphere around the eye, fixed in the room and turned by k times the operator's own motion all the time; B2 the
+// same sphere with the stars laid out as StarGrid.Rings. Rules, parameters and reasons: docs/motion-cue-designs.md,
+// layouts: docs/star-layout.md.
+public enum MotionCueVariant { A1, A2, B1, B2 }
+
+// How the stars sit on their sphere. Each has a star at both poles, which the star anchor keeps vertical.
+public enum StarGrid { LatLon, Rings }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
-// Right grip enters and leaves. Inside: A next variant, B previous; a switch restarts the segment, which also loops by
-// itself. The index trigger steps the right stick through the pages in BuildPages, skipping those the variant does not
-// use, and back to none.
+// Right grip enters; pressing it again does nothing, so a tuning run cannot be left by accident, and stopping Play
+// leaves. Inside: A next variant, B previous; a switch restarts the segment, which also loops by itself. The index
+// trigger steps the right stick through none and the pages in BuildPages, the same for every variant.
 public sealed class MotionCueDebug : MonoBehaviour
 {
-    // Tunable in the Inspector while the tool runs, and with the right stick. Only k is per variant; the rest is shared
-    // by the variants that use it. Angles are degrees of visual angle, times are seconds.
+    // Tunable in the Inspector while the tool runs; those in BuildPages also with the right stick. Only k is per variant;
+    // the rest is shared by the variants that use it. Angles are degrees of visual angle, times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] gain = { 0.6f, 0.3f, 0.6f };   // k per variant, see MotionCueRule; A2's in seconds
+    public float[] gain = { 0.6f, 0.3f, 0.6f, 0.6f };   // k per variant, see MotionCueRule; A2's in seconds
     public float thresholdDegPerSec = 8f;   // A1's lines, see MotionCueRule
     public float cutoffHz = 1f;   // the low-pass on the relative speed, A1's test and A2's line, see MotionCueRule
     public int depthLevel = 2;   // index into DepthMetres
@@ -32,17 +36,16 @@ public sealed class MotionCueDebug : MonoBehaviour
     public float dotDeg = 2.9f, starDeg = 1f;
     // The dot sprite (CircleMaskwithblack) is white outside a black core of 0.444 of its diameter; lines are as wide as that ring.
     private const float DotRingFraction = 0.278f;
-    public float starSpacingDeg = 10f;   // B1's target spacing, see MotionCueView.StarSpacing
+    public float starSpacingDeg = 10f;   // the stars' target spacing, see MotionCueView.SetStars
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
     private const float StickPushed = 0.7f, StickCentred = 0.3f;
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
-    private static readonly string[] Titles = {
-        "A1 lines, turn since on", "A2 lines, low-passed speed", "B1 star sphere following the operator" };
+    private const string Degree = "°", Current = "<color=#FFD54A>", Hint = "<size=80%><color=#BBBBBB>";
+    private static readonly string[] Titles = { "A1 turn lines", "A2 speed lines", "B1 stars", "B2 rings" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
-    private static readonly Setting NoSetting = new Setting("-", 0f, 0f, 0f, () => 0f, x => { }, v => false);
 
     private readonly MotionCueModel model = new MotionCueModel();
     private readonly OperatorPacer pacer = new OperatorPacer();
@@ -56,12 +59,13 @@ public sealed class MotionCueDebug : MonoBehaviour
     private TextMeshProUGUI labelText;
     private bool active, entering, gripDown, aDown, bDown, triggerDown, stickAway, rotationValid;
     private int current, lastIndex, savedMask, tuning;   // tuning: 0 for none, else pages[tuning - 1]
-    private Setting[][] pages;   // each page: up and down, then left and right
+    private Setting[][] pages;   // each page: the stick changes the first of its settings the variant uses
     private float savedThreshold, labelUntil;
     private Quaternion prevOp, prevPart, starAnchor = Quaternion.identity;
     private Canvas depthPlane;
 
-    // One value the right stick changes, a notch per push, within Least and Most, for the variants Uses accepts.
+    // One value the right stick changes, a notch per push, within Least and Most, for the variants Uses accepts. Shown
+    // is the value as the label writes it, with its unit.
     private sealed class Setting
     {
         public readonly string Name;
@@ -69,9 +73,10 @@ public sealed class MotionCueDebug : MonoBehaviour
         public readonly System.Func<float> Get;
         public readonly System.Action<float> Set;
         public readonly System.Func<MotionCueVariant, bool> Uses;
+        public readonly System.Func<string> Shown;
 
         public Setting(string name, float notch, float least, float most, System.Func<float> get,
-            System.Action<float> set, System.Func<MotionCueVariant, bool> uses)
+            System.Action<float> set, System.Func<MotionCueVariant, bool> uses, System.Func<string> shown)
         {
             Name = name;
             Notch = notch;
@@ -80,6 +85,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             Get = get;
             Set = set;
             Uses = uses;
+            Shown = shown;
         }
     }
 
@@ -96,27 +102,38 @@ public sealed class MotionCueDebug : MonoBehaviour
         BuildPages();
     }
 
+    // k, depth, size and the stars' spacing (which sets their number). The size page holds the dots' size for A and the
+    // stars' for B1 and B2, two values on one page; the spacing page does nothing for A.
     private void BuildPages()
     {
-        System.Func<MotionCueVariant, bool> all = v => true, lines = MotionCueModel.HasLines, a1 = v => v == MotionCueVariant.A1;
+        System.Func<MotionCueVariant, bool> all = v => true, lines = MotionCueModel.HasLines;
         System.Func<MotionCueVariant, bool> stars = v => !MotionCueModel.HasLines(v);
         pages = new[] {
-            new[] { new Setting("k", 0.1f, 0f, 1f, () => gain[current], x => gain[current] = x, all),
-                new Setting("threshold", 1f, 1f, 30f, () => thresholdDegPerSec, x => thresholdDegPerSec = x, a1) },
-            new[] { new Setting("depth", 1f, 0f, DepthMetres.Length - 1, () => depthLevel, x => { depthLevel = Mathf.RoundToInt(x); ApplyDepth(); }, all),
-                new Setting("centre", 5f, 20f, 90f, () => centreDeg, x => centreDeg = x, all) },
-            new[] { new Setting("line", 1f, 5f, 25f, () => lineDeg, x => lineDeg = x, lines),
-                new Setting("dot", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines) },
-            new[] { new Setting("cutoff", 0.1f, 0.5f, 3f, () => cutoffHz, x => cutoffHz = x, lines), NoSetting },
-            new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars),
-                new Setting("star", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars) },
+            new[] { new Setting("k", 0.1f, 0f, 1f, () => gain[current], x => gain[current] = x, all,
+                () => Number(gain[current]) + (Variants[current] == MotionCueVariant.A2 ? " s" : "")) },
+            new[] { new Setting("depth", 1f, 0f, DepthMetres.Length - 1, () => depthLevel,
+                x => { depthLevel = Mathf.RoundToInt(x); ApplyDepth(); }, all, () => DepthMetres[depthLevel].ToString("0.0") + " m") },
+            new[] { new Setting("size", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines, () => Number(dotDeg) + Degree),
+                new Setting("size", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars, () => Number(starDeg) + Degree) },
+            new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars, SpacingShown) },
         };
     }
 
-    public void Toggle()
+    // Some notches give the same grid, so the count shows whether one changed anything.
+    private string SpacingShown()
     {
-        if (active) { Leave(); }
-        else if (!entering) { StartCoroutine(Enter()); }
+        view.SetStars(Grid(), starSpacingDeg);
+        return Number(starSpacingDeg) + Degree + ", " + view.StarTotal + " stars";
+    }
+
+    private StarGrid Grid()
+    {
+        return Variants[current] == MotionCueVariant.B2 ? StarGrid.Rings : StarGrid.LatLon;
+    }
+
+    public void Open()
+    {
+        if (!active && !entering) { StartCoroutine(Enter()); }
     }
 
     public void Next() { Show(current + 1); }
@@ -127,10 +144,10 @@ public sealed class MotionCueDebug : MonoBehaviour
     {
         RestartSegment();
         AnchorStars();
-        ShowLabel(Describe(), LabelSeconds);
+        ShowLabel(Describe(true), LabelSeconds);
     }
 
-    // B1's stars take the heading at this first frame as their frame and, but for the operator's turn, stay in the room
+    // The stars take the heading at this first frame as their frame and, but for the operator's turn, stay in the room
     // from here on; the segment's own restarts keep the anchor. Pitch and roll are left out so the grid's poles stay
     // vertical whatever the head did when the variant was switched.
     private void AnchorStars()
@@ -138,18 +155,15 @@ public sealed class MotionCueDebug : MonoBehaviour
         starAnchor = Quaternion.Euler(0f, cam.subcamera.transform.eulerAngles.y, 0f);
     }
 
-    // One notch per push: the stick has to come back to the centre before the next one counts.
+    // Only forward and back count, one notch per push: the stick has to come back to the centre before the next one.
     public void Stick(Vector2 value)
     {
-        float size = value.magnitude;
-        if (stickAway) { stickAway = size > StickCentred; return; }
-        if (tuning == 0 || size < StickPushed) { return; }
+        if (stickAway) { stickAway = value.magnitude > StickCentred; return; }
+        if (tuning == 0 || Mathf.Abs(value.y) < StickPushed) { return; }
         stickAway = true;
-        bool upDown = Mathf.Abs(value.y) >= Mathf.Abs(value.x);
-        int notches = (upDown ? value.y : value.x) > 0f ? 1 : -1;
-        Setting setting = pages[tuning - 1][upDown ? 0 : 1];
-        if (!setting.Uses(Variants[current])) { return; }
-        float changed = Mathf.Clamp(setting.Get() + notches * setting.Notch, setting.Least, setting.Most);
+        Setting setting = Active(tuning);
+        if (setting == null) { ShowLabel(Describe(true), LabelSeconds); return; }
+        float changed = Mathf.Clamp(setting.Get() + Mathf.Sign(value.y) * setting.Notch, setting.Least, setting.Most);
         // Every notch and bound is a multiple of 0.1, so this only clears float drift.
         setting.Set(Mathf.Round(changed * 10f) / 10f);
         Announce();
@@ -157,17 +171,18 @@ public sealed class MotionCueDebug : MonoBehaviour
 
     public void NextTuning()
     {
-        do { tuning = (tuning + 1) % (pages.Length + 1); } while (tuning != 0 && !PageInUse(tuning));
+        tuning = (tuning + 1) % (pages.Length + 1);
         Announce();
     }
 
-    private bool PageInUse(int page)
+    // The setting the stick changes on this page for the current variant, or null if the variant uses none of them.
+    private Setting Active(int page)
     {
         foreach (Setting setting in pages[page - 1])
         {
-            if (setting.Uses(Variants[current])) { return true; }
+            if (setting.Uses(Variants[current])) { return setting; }
         }
-        return false;
+        return null;
     }
 
     private void Update()
@@ -177,7 +192,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         bool a = Pressed(right, CommonUsages.primaryButton, ref aDown);
         bool b = Pressed(right, CommonUsages.secondaryButton, ref bDown);
         bool trigger = Pressed(right, CommonUsages.triggerButton, ref triggerDown);
-        if (grip) { Toggle(); }
+        if (grip) { Open(); }
         if (!active) { return; }
         if (a) { Next(); }
         if (b) { Previous(); }
@@ -221,7 +236,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             lastIndex = index;
         }
         model.Frame(Time.deltaTime, relative, operatorStep, Rule());
-        view.StarSpacing = starSpacingDeg;
+        view.SetStars(Grid(), starSpacingDeg);
         view.DotDeg = dotDeg;
         view.LineWidthDeg = dotDeg * DotRingFraction;
         view.StarDeg = starDeg;
@@ -277,8 +292,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         active = true;
         RestartSegment();
         AnchorStars();
-        ShowLabel(Describe() + "\nA next  B prev  Grip exit\nTrigger: stick for k and threshold, window and hold, depth and " +
-            "centre, line and dot, T and width, spacing and star, nothing", HintSeconds);
+        ShowLabel(Describe(true) + "\n" + Hint + "A/B variant   Trigger page   Fwd/back value", HintSeconds);
     }
 
     private void Prepare()
@@ -313,7 +327,6 @@ public sealed class MotionCueDebug : MonoBehaviour
     private void Show(int variant)
     {
         current = (variant % Variants.Length + Variants.Length) % Variants.Length;
-        if (tuning != 0 && !PageInUse(tuning)) { tuning = 0; }
         ApplyDepth();
         Replay();
     }
@@ -347,45 +360,23 @@ public sealed class MotionCueDebug : MonoBehaviour
     // The values end with Play, so each change also goes to the Console.
     private void Announce()
     {
-        string text = Describe();
-        ShowLabel(text, LabelSeconds);
-        Debug.Log("MotionCueDebug: " + text.Replace("\n", "  "));
+        ShowLabel(Describe(true), LabelSeconds);
+        Debug.Log("MotionCueDebug: " + Describe(false).Replace("\n", "  "));
     }
 
-    private string Describe()
+    // The variant, then a line for each page it uses: number, name and value, the current page highlighted. A page the
+    // variant does not use is left out unless it is the current one.
+    private string Describe(bool highlight)
     {
-        MotionCueVariant variant = Variants[current];
-        string text = Titles[current] + PageName() + "\n";
-        text += "k " + Number(gain[current]) + (variant == MotionCueVariant.A2 ? " s" : "");
-        if (variant == MotionCueVariant.A1) { text += "  threshold " + Number(thresholdDegPerSec) + " deg/s"; }
-        if (MotionCueModel.HasLines(variant)) { text += "  low-pass " + Number(cutoffHz) + " Hz"; }
-        text += "\n";
-        if (!MotionCueModel.HasLines(variant))
+        var text = new System.Text.StringBuilder(Titles[current]);
+        for (int page = 1; page <= pages.Length; page++)
         {
-            view.StarSpacing = starSpacingDeg;
-            int latitude = view.LatitudeDivisions;
-            text += "grid " + view.StarTotal + " (lat " + latitude + " / lon " + (2 * latitude) + ", target " +
-                Number(MotionCueView.ClampSpacing(starSpacingDeg)) + " deg, step " + Number(180f / latitude) + " deg)  star " +
-                Number(starDeg) + " deg\n";
+            Setting setting = Active(page);
+            if (setting == null && page != tuning) { continue; }
+            string line = page + " " + (setting != null ? setting.Name + " " + setting.Shown() : pages[page - 1][0].Name + " not used");
+            text.Append('\n').Append(highlight && page == tuning ? Current + line + "</color>" : line);
         }
-        else
-        {
-            text += "line " + Number(lineDeg) + " deg, dots at " + Number(centreDeg * 0.5f + lineDeg) + " deg  dot " + Number(dotDeg) +
-                " deg  width " + Number(dotDeg * DotRingFraction) + " deg\n";
-        }
-        return text + "depth " + DepthMetres[depthLevel].ToString("0.0") + " m  centre " + Number(centreDeg) + " deg";
-    }
-
-    private string PageName()
-    {
-        if (tuning == 0) { return ""; }
-        Setting[] page = pages[tuning - 1];
-        return "  [stick up/down: " + NameFor(page[0]) + ", left/right: " + NameFor(page[1]) + "]";
-    }
-
-    private string NameFor(Setting setting)
-    {
-        return setting.Uses(Variants[current]) ? setting.Name : "-";
+        return text.ToString();
     }
 
     private static string Number(float value)
@@ -411,7 +402,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.sortingOrder = 100;
         var rect = (RectTransform)label.transform;
-        rect.sizeDelta = new Vector2(760f, 340f);
+        rect.sizeDelta = new Vector2(520f, 250f);
         rect.localPosition = new Vector3(0f, 0.21f, 0.8f);
         rect.localScale = Vector3.one * 0.001f;
         label.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.7f);
@@ -421,11 +412,11 @@ public sealed class MotionCueDebug : MonoBehaviour
         var textRect = (RectTransform)text.transform;
         textRect.anchorMin = Vector2.zero;
         textRect.anchorMax = Vector2.one;
-        textRect.offsetMin = Vector2.zero;
-        textRect.offsetMax = Vector2.zero;
+        textRect.offsetMin = new Vector2(30f, 20f);
+        textRect.offsetMax = new Vector2(-30f, -20f);
         labelText = text.AddComponent<TextMeshProUGUI>();
         labelText.fontSize = 30f;
-        labelText.alignment = TextAlignmentOptions.Center;
+        labelText.alignment = TextAlignmentOptions.TopLeft;
         labelText.color = Color.white;
         label.SetActive(false);
     }
@@ -513,7 +504,7 @@ public struct MotionCueRule
 // point where the relative turn carries the view centre, which is against the picture's flow; roll leaves it in place.
 // Its speed, low-passed, is the one signal both use. A1 is a turn cue: while that speed is at least the threshold, gain
 // times the shift added up since it got there. A2 is a speed cue: gain times that speed, all the time, with no gate; the
-// dot covers any line shorter than its radius. B1's
+// dot covers any line shorter than its radius. The other variants'
 // stars turn against the head in full (MotionCueView.Place) and by gain times the operator's own turn, both all the time,
 // with no gate and no smoothing: in the participant's view they move by k times the operator's turn less the head's.
 public sealed class MotionCueModel
@@ -646,25 +637,23 @@ public sealed class MotionCueView
     private int linesUsed, dotsUsed, starsUsed;
     private float unitsPerTan;   // also the eye's distance from the plane in the plane's own units
     private Vector3[] starField;
-    public int LatitudeDivisions { get; private set; }
+    private StarGrid builtGrid;
+    private float builtSpacing;
     public float DotDeg { get; set; }
     public float LineWidthDeg { get; set; }
     public float StarDeg { get; set; }
 
-    public static float ClampSpacing(float deg)
+    // The grid and its target spacing in degrees; it is rebuilt only when one of them changes.
+    public void SetStars(StarGrid grid, float spacingDeg)
     {
-        return Mathf.Clamp(deg, LeastSpacingDeg, MostSpacingDeg);
-    }
-
-    // The grid's target spacing in degrees; the grid is rebuilt only when it gives another number of steps.
-    public float StarSpacing
-    {
-        set
+        float spacing = Mathf.Clamp(spacingDeg, LeastSpacingDeg, MostSpacingDeg);
+        if (starField != null && grid == builtGrid && spacing == builtSpacing) { return; }
+        builtGrid = grid;
+        builtSpacing = spacing;
+        switch (grid)
         {
-            int latitudeDivisions = Mathf.RoundToInt(180f / ClampSpacing(value));
-            if (latitudeDivisions == LatitudeDivisions) { return; }
-            LatitudeDivisions = latitudeDivisions;
-            starField = BuildLatLonGrid(latitudeDivisions);
+            case StarGrid.Rings: starField = BuildRings(spacing); break;
+            default: starField = BuildLatLonGrid(Mathf.RoundToInt(180f / spacing)); break;
         }
     }
 
@@ -736,6 +725,30 @@ public sealed class MotionCueView
         }
         points[index] = Vector3.down;
         return points;
+    }
+
+    // Rings sqrt(3)/2 of the spacing apart, each holding as many evenly spaced stars as its circumference takes at the
+    // spacing, every other ring shifted half a step: where neighbouring rings hold about the same number the stars form
+    // equilateral triangles, and nothing crowds at the poles. Rings that differ by a few stars drift in and out of step.
+    private static Vector3[] BuildRings(float spacingDeg)
+    {
+        float spacing = spacingDeg * Mathf.Deg2Rad;
+        int rings = Mathf.RoundToInt(Mathf.PI / (spacing * Mathf.Sqrt(3f) * 0.5f));
+        float step = Mathf.PI / rings;
+        var points = new List<Vector3> { Vector3.up };
+        for (int ring = 1; ring < rings; ring++)
+        {
+            float polar = ring * step, radius = Mathf.Sin(polar), height = Mathf.Cos(polar);
+            int count = Mathf.Max(1, Mathf.RoundToInt(2f * Mathf.PI * radius / spacing));
+            float shift = ring % 2 == 1 ? 0.5f : 0f;
+            for (int i = 0; i < count; i++)
+            {
+                float azimuth = (i + shift) * 2f * Mathf.PI / count;
+                points.Add(new Vector3(radius * Mathf.Sin(azimuth), height, radius * Mathf.Cos(azimuth)));
+            }
+        }
+        points.Add(Vector3.down);
+        return points.ToArray();
     }
 
     // No mark enters the clear circle of radius clearDeg. A1's and A2's dots sit lineDeg outside it and a line is at
