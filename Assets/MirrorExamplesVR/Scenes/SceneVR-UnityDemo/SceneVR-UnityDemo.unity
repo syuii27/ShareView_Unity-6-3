@@ -29081,6 +29081,9 @@ MonoBehaviour:
     - m_Text: 13FPS
       m_Image: {fileID: 0}
       m_Color: {r: 1, g: 1, b: 1, a: 1}
+    - m_Text: 12FPS
+      m_Image: {fileID: 0}
+      m_Color: {r: 1, g: 1, b: 1, a: 1}
   m_OnValueChanged:
     m_PersistentCalls:
       m_Calls: []
@@ -65239,7 +65242,7 @@ MonoBehaviour:
   - {fileID: 475652893}
   - {fileID: 1032703430}
   fpsText: {fileID: 217963130}
-  defaultReplayFpsDropdownIndex: 5
+  defaultReplayFpsDropdownIndex: 6
   defaultReplayMaskDropdownIndex: 0
   Centerposition: {fileID: 1731298986}
   actionrecord: {fileID: 6559198439968760676}

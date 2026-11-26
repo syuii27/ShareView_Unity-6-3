@@ -52,7 +52,7 @@ public class VRHostCameraControl : NetworkBehaviour
     public TMP_Text fpsText;
     [Header("Local Replay defaults")]
     // Per-build defaults applied when entering local replay (see InitLocalReplay).
-    public int defaultReplayFpsDropdownIndex = 5;   // index 5 = "13FPS"
+    public int defaultReplayFpsDropdownIndex = 6;   // index 6 = "12FPS"
     public int defaultReplayMaskDropdownIndex = 0;  // mask dropdown: 0=NoMask, 3=PointOnly (set per build)
     private TMP_Dropdown mask;
     private TMP_Dropdown record;
@@ -1299,6 +1299,10 @@ public class VRHostCameraControl : NetworkBehaviour
             // Appended after 35FPS so existing option indices (logged as fpsDropdownIndex) keep their meaning.
             case 5:
                 frameRateInterval = 1.0f / 13.0f;
+                break;
+            // Appended after 13FPS: 72 and 36 fps give every step the same 6 or 3 frames.
+            case 6:
+                frameRateInterval = 1.0f / 12.0f;
                 break;
             default:
                 break;

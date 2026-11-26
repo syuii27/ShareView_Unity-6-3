@@ -14,7 +14,7 @@ VRPlayerRig.cs 在 XR Origin 上读键盘：按住 A 时以 100°/s 转动它，
 ## 运行模式
 Local Replay 不启动 Mirror，isServer、isClient 都为 false。进入与播放见 README，手柄键直接读设备。未播放时再按 A 回第 0 帧，播放中无效。点记录下拉框的选项也会播放（读场景，未运行）。
 播放时隐藏手柄、关掉摇杆转向与移动，播完恢复；未播放时摇杆照常，偏差按 A 清除。播放中再按 B 从头开始，已采样的不写日志，手柄这次 Play 不再恢复。
-实验只用 Local Replay，固定 13FPS，用 Windows exe 经 Quest Link 串流；头显算力不足，不用 Android 构建。帧率下拉框依次为 3、5、15、25、35、13FPS，默认索引 5。
+实验只用 Local Replay，暂定 12FPS，用 Windows exe 经 Quest Link 串流；头显算力不足，不用 Android 构建。帧率下拉框依次为 3、5、15、25、35、13、12FPS，默认索引 6。
 遮罩下拉框依次为 NoMask、SimpleMask、FovOnly、PointOnly、FullMask、PointA、PointB，masktype 为 0、6、8、7、5、13、14，写进日志，不能改；1 至 4 是不可达的旧分支，9 至 12 不复用。
 
 ## 场景
@@ -26,5 +26,5 @@ RightHand (Teleport Locomotion) 要在场景里启用，否则手柄点不了 UI
 ## 数据
 录制写 Application.dataPath/RecordData，本地回放读 StreamingAssets/RecordData，一次放一段。两段在 Assets/RecordData/1、2，3776 与 3443 帧。
 日志写到 Application.dataPath 上一级的 ObserverLogs：PaPosData_、PaRotData_、PaFrameIndex_、SessionMeta_。序号总是 Rec1，区分录制看 recordedFrameCount。联网回放写 RecordData/PaPosData.json 与 PaRotData.json。
-PaPos 是操作者位置，PaRot 是 Sub Camera 的世界旋转，即参与者（观察者）朝向，含对齐。操作者转动在录制里，用 PaFrameIndex 对齐，两人差值可逐步算出。参与者位置不记录。playbackSpeed 约 0.867，回放比录制慢。
+PaPos 是操作者位置，PaRot 是 Sub Camera 的世界旋转，即参与者（观察者）朝向，含对齐。操作者转动在录制里，用 PaFrameIndex 对齐，两人差值可逐步算出。参与者位置不记录。playbackSpeed 约 0.8，回放比录制慢。
 录制约 32% 的帧重复，插值要跳过，箱子按自身数据判断；20 个箱子结束时离开初始位置，循环或拼接会瞬移。
