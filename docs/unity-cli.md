@@ -14,7 +14,7 @@ unity command editor status：compiling、playMode 字段用于轮询。
 unity command console status：compilationFailed 字段；unity command console get --level error --tail 10。
 unity command script recompile，再轮询 unity command script recompile_status，结果为 idle、triggered、compiling、completed 或 up_to_date，没有脚本改动时直接 up_to_date。completed 不代表通过，有错误时带 N error。编辑器不在前台也能发现脚本改动。
 unity command editor.playmode start 与 stop，进入约 9 秒。
-unity command capture game_view --max_resolution 960 --json：PNG 在 base64 字段，加 --source camera --camera "Sub Camera" 渲染指定相机。不用 save_path，它按 Assets 解析，文件会被当作资产导入。Game 视图截图里看不到点，原因未查。
+unity command capture game_view --max_resolution 960 --json：PNG 在 base64 字段，加 --source camera --camera "Sub Camera" 渲染指定相机，提示层要用 "Main Camera" 拍。不用 save_path，它按 Assets 解析，文件会被当作资产导入。
 unity command script eval_file --file <绝对路径>.cs：代码放在项目之外，写成方法体，用 return 返回，结果在 result 字段，编译错误在 diagnostics 字段。代码里有字符串时不用 script eval，PowerShell 5.1 会弄乱引号。
 unity command diagnostics get_performance：帧时间、draw call 与内存。
 未验证：test list 与 test run。Pipeline 包的文档在 Library/PackageCache/com.unity.pipeline@*/Documentation~。
