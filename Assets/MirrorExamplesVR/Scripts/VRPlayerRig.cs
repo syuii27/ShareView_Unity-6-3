@@ -18,6 +18,10 @@ public class VRPlayerRig : MonoBehaviour
     public VRNetworkPlayerScript localVRNetworkPlayerScript;
     public AudioSource audioCue;
 
+    // Turned off in local replay, where keyboard A and B are replay commands. A property, so the
+    // scene and prefab keep no serialized copy.
+    public bool KeyboardLocomotionEnabled { get; set; } = true;
+
     // switch to Late/Fixed Update if weirdness happens
     private void Update()
     {
@@ -37,7 +41,7 @@ public class VRPlayerRig : MonoBehaviour
     // helps if you cannot use headset directly in Unity Editor  (W A S D)
     private void FixedUpdate()
     {
-        HandleMovement();
+        if (KeyboardLocomotionEnabled) { HandleMovement(); }
         //HandleInput();
     }
 

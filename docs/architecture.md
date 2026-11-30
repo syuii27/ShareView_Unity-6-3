@@ -7,7 +7,7 @@ Tools/RecordDataVisualizer：录制质量检查（.NET 10），dotnet run --proj
 
 ## 脚本
 VRHostCameraControl.cs：相机、遮罩、点、回放、日志、箱体同步。ServerActionRecording.cs：录制与加载。VRCanvasHUD.cs：各模式入口与 A、B 键。
-VRPlayerRig.cs 在 XR Origin 上读键盘：按住 A 时以 100°/s 转动它，对齐后留下偏差。
+VRPlayerRig.cs 读键盘，WASD 与方向键转动、移动 XR Origin，Local Replay 中关闭。
 其余网络脚本与玩法来自 Mirror 示例，Local Replay 不运行。
 已知结构问题：Local Replay 写在网络客户端的路径上；VRCanvasHUD 靠约 70 行打分选主实例；MotionCueDebug 反射读写私有名字，改名要同步。
 

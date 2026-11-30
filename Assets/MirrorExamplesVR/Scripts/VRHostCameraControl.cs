@@ -361,6 +361,9 @@ public class VRHostCameraControl : NetworkBehaviour
 
     public void InitLocalReplay()
     {
+        // Before the early return, so re-entering after StopLocalReplay turns it off again, and
+        // before SyncToRecordStart, so a still-held A cannot turn the rig after the alignment.
+        SetKeyboardLocomotion(false);
         if (localReplayInitialized) { return; }
 
         localReplayMode = true;
@@ -432,6 +435,7 @@ public class VRHostCameraControl : NetworkBehaviour
         SetMainCameraTrackedPose(true);
         // This path skips OnLocalReplayEnded.
         SetStickLocomotionLocked(false);
+        SetKeyboardLocomotion(true);
     }
 
     private void EnsureReplayTargetsActive()
@@ -1356,6 +1360,14 @@ public class VRHostCameraControl : NetworkBehaviour
             provider.enabled = false;
             lockedLocomotion.Add(provider);
         }
+    }
+
+    // VRPlayerRig turns the XR Origin on keyboard A and moves it on WASD and the arrows, which would
+    // offset the Sub Camera, the cue and PaRot both after the A alignment and during playback.
+    private void SetKeyboardLocomotion(bool enabled)
+    {
+        var rig = Centerposition != null ? Centerposition.GetComponent<VRPlayerRig>() : null;
+        if (rig != null) { rig.KeyboardLocomotionEnabled = enabled; }
     }
 
     // Single end-of-playback handler. Called from the natural completion path AND every

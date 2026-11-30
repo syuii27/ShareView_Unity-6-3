@@ -10,7 +10,7 @@ VRNetworkInteractable、VRWeapon、VRPlayerRig 的旧版 Input 分支执行到�
 投射阴影的附加光源放不进 1024×1024 图集，URP 自动降分辨率。
 XRI 包为 3.3.1，Starter Assets 样例为 2.3.2。
 保存场景会写入 Interaction Info 面板高度，无关功能。
-回放中键盘 WASD 与方向键仍能动 XR Origin（读代码推断）。
+Stop 后再进 Local Replay 不重新对齐，要再按 A；InitLocalReplay 只运行一次，默认下拉值也不重设（后者读代码推断）。
 同时按住两个 grip 时 TwoHandedGrabMoveProvider 每帧抛异常，XR Origin 不动，Error Pause 开着会暂停 Play。
 回放中按 Stop 后下拉框与手柄不恢复。
 README 写 All rights reserved，根目录 LICENSE 是 Mirror 的 MIT 许可，由用户定。
