@@ -9,20 +9,15 @@ using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug: A1 parallel white lines from fixed dots on an octagon, showing the relative turn
 // since the low-passed relative speed reached a threshold; B1 a latitude-longitude star sphere around the eye, fixed in
-// the room and turned by k times the operator's own motion all the time; B2 the same sphere with the stars laid out as
-// StarGrid.Rings; C1 to C4 the stars of B1, B2, B1 and B2 kept in the room, each with a line of fixed length along which
-// dashes drift against the picture's flow, the lines parallel in C1 and C2, along the flow at each star in C3 and C4.
-// C5 to C7 keep B1's stars and C3's flow but centre each line on its anchor: C5 on the stars, C6 between them, C7
-// shorter and four times as many between them (TrailAnchor).
+// the room and turned by k times the operator's own motion all the time; C1 and C2 B1's stars kept in the room, each
+// with a line of fixed length along which dashes drift against the picture's flow at that line: C1's lines run from
+// the stars, C2's are centred between them (TrailAnchor).
 // Rules, parameters and reasons: docs/motion-cue-designs.md, layouts: docs/star-layout.md.
-public enum MotionCueVariant { A1, B1, B2, C1, C2, C3, C4, C5, C6, C7 }
+public enum MotionCueVariant { A1, B1, C1, C2 }
 
-// How the stars sit on their sphere. Each has a star at both poles, which the star anchor keeps vertical.
-public enum StarGrid { LatLon, Rings }
-
-// Where C's lines sit: on the stars, at the centres of the latitude-longitude grid's cells, or at the centres of the
-// cells' quarters, so the last two keep clear of the stars (MotionCueView.BuildCellPoints).
-public enum TrailAnchor { Stars, Cells, Quarters }
+// Where C's lines sit: on the stars, or at the centres of the latitude-longitude grid's cells, clear of the stars
+// (MotionCueView.BuildCellPoints).
+public enum TrailAnchor { Stars, Cells }
 
 // Comparison tool for the motion cue variants, kept apart from the experiment flow: it adds itself at Play start, no
 // other script knows about it, and it does nothing until the right grip is pressed. Not in release builds.
@@ -34,14 +29,14 @@ public sealed class MotionCueDebug : MonoBehaviour
     // Tunable in the Inspector while the tool runs; those in BuildPages also with the right stick. Only k and depth are
     // per variant; the rest is shared by the variants that use it. Angles are degrees of visual angle, times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] gain = { 0.6f, 0f, 0f, 1f, 1f, 1f, 1f, 1f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
+    public float[] gain = { 0.6f, 0f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
     public float thresholdDegPerSec = 8f;   // A1's lines, see MotionCueRule
     public float cutoffHz = 1f;   // the low-pass on the relative speed that A1 tests, see MotionCueRule
     // Per variant, an index into DepthMetres: A1 0.3 m, where the dropdown's dots are; the stars 0.7 m, the middle of the
     // 0.6 to 0.8 m they are to be chosen from.
-    public int[] depthLevel = { 2, 6, 6, 6, 6, 6, 6, 6, 6, 6 };
-    // C's lines' opacity per variant, at full speed; C5 to C7 start at half, less conspicuous. Unused by A1 and B.
-    public float[] trailOpacity = { 1f, 1f, 1f, 1f, 1f, 1f, 1f, 0.5f, 0.5f, 0.5f };
+    public int[] depthLevel = { 2, 6, 6, 6 };
+    // C's lines' opacity per variant, at full speed; C2 starts at half, less conspicuous. Unused by A1 and B.
+    public float[] trailOpacity = { 1f, 1f, 1f, 0.5f };
     public float centreDeg = 50f;   // diameter of the cue-free centre, see MotionCueView.Place
     public float lineDeg = 12f;   // A1's longest line
     public float dotDeg = 2.9f, starDeg = 1f;
@@ -62,9 +57,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private const string Degree = "°", Current = "<color=#FFD54A>", Hint = "<size=80%><color=#BBBBBB>";
-    private static readonly string[] Titles = { "A1 turn lines", "B1 stars", "B2 rings", "C1 stars, parallel trails",
-        "C2 rings, parallel trails", "C3 stars, flow trails", "C4 rings, flow trails", "C5 stars, centred trails",
-        "C6 trails between stars", "C7 short trails between stars" };
+    private static readonly string[] Titles = { "A1 turn lines", "B1 stars", "C1 trails from stars",
+        "C2 trails between stars" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
 
     private readonly MotionCueModel model = new MotionCueModel();
@@ -146,15 +140,8 @@ public sealed class MotionCueDebug : MonoBehaviour
     // Some notches give the same grid, so the count shows whether one changed anything.
     private string SpacingShown()
     {
-        view.SetStars(Grid(), starSpacingDeg, MotionCueModel.Anchors(Variants[current]));
+        view.SetStars(starSpacingDeg, MotionCueModel.Anchors(Variants[current]));
         return Number(starSpacingDeg) + Degree + ", " + view.StarTotal + " stars";
-    }
-
-    private StarGrid Grid()
-    {
-        MotionCueVariant variant = Variants[current];
-        return variant == MotionCueVariant.B2 || variant == MotionCueVariant.C2 || variant == MotionCueVariant.C4
-            ? StarGrid.Rings : StarGrid.LatLon;
     }
 
     public void Open()
@@ -266,7 +253,7 @@ public sealed class MotionCueDebug : MonoBehaviour
             lastIndex = index;
         }
         model.Frame(Time.deltaTime, relative, operatorStep, viewStep, headStep, stepDeg, Rule());
-        view.SetStars(Grid(), starSpacingDeg, MotionCueModel.Anchors(Variants[current]));
+        view.SetStars(starSpacingDeg, MotionCueModel.Anchors(Variants[current]));
         view.DotDeg = dotDeg;
         view.LineWidthDeg = dotDeg * DotRingFraction;
         view.StarDeg = starDeg;
@@ -559,8 +546,7 @@ public struct MotionCueRule
 // less the head's. C's do not, so they stay in the room; each has a line of fixed length pointing against the picture's
 // flow there, turned by the smoothed flow and shown by the same flow smoothed less (or by what the head's turn leaves
 // of it, see MotionCueView.PutTrails), with dashes drifting along it by gain times this frame's flow, unsmoothed:
-// the dashes carry the motion, so the line never has to grow and start again (MotionCueView.PutTrails). C1 and C2 use
-// the flow at the view centre for every star, roll left out, as A1 does; C3 to C7 each line's own.
+// the dashes carry the motion, so the line never has to grow and start again (MotionCueView.PutTrails).
 public sealed class MotionCueModel
 {
     public MotionCueVariant Variant { get; private set; }
@@ -598,26 +584,9 @@ public sealed class MotionCueModel
         return variant >= MotionCueVariant.C1;
     }
 
-    // Each line's own flow rather than the view centre's.
-    public static bool FlowTrails(MotionCueVariant variant)
-    {
-        return variant == MotionCueVariant.C3 || variant == MotionCueVariant.C4 || variant >= MotionCueVariant.C5;
-    }
-
-    // Lines that run both ways from their anchor, so none trails behind a star like a tail.
-    public static bool CentredTrails(MotionCueVariant variant)
-    {
-        return variant >= MotionCueVariant.C5;
-    }
-
     public static TrailAnchor Anchors(MotionCueVariant variant)
     {
-        switch (variant)
-        {
-            case MotionCueVariant.C6: return TrailAnchor.Cells;
-            case MotionCueVariant.C7: return TrailAnchor.Quarters;
-            default: return TrailAnchor.Stars;
-        }
+        return variant == MotionCueVariant.C2 ? TrailAnchor.Cells : TrailAnchor.Stars;
     }
 
     // How the operator's picture turned in the participant's view between two samples, about all three axes. The two
@@ -781,17 +750,15 @@ public sealed class MotionCueView
     // of a line fades over TrailTaper of its length, so dashes come in at one end and leave at the other gradually; a
     // line cut at the clear circle fades the same way before the cut. A line narrower than ThinnestTrailDeg, about two
     // of the headset's pixels, would break up into pixels as it moves, so when its anchor shrinks it stops narrowing
-    // there and fades instead, keeping width times opacity. TrailAnchor.Quarters' lines are ShortTrail of the length,
-    // so with four times as many they still end about 2 degrees from the nearest star at the default spacing.
+    // there and fades instead, keeping width times opacity.
     private const int DashTexels = 64;
-    private const float MostDashStep = 0.45f, TrailTaper = 0.2f, ThinnestTrailDeg = 0.1f, ShortTrail = 0.6f;
+    private const float MostDashStep = 0.45f, TrailTaper = 0.2f, ThinnestTrailDeg = 0.1f;
     private readonly Texture2D dashes;
     private readonly float[] marks = new float[4];
     private float[] dashPhases;   // per anchor of trailField: how far its dashes have moved, in periods
     private int linesUsed, dotsUsed, starsUsed, trailsUsed;
     private float unitsPerTan;   // also the eye's distance from the plane in the plane's own units
     private Vector3[] starField, trailField;   // the stars, and where C's lines sit, which may be the stars
-    private StarGrid builtGrid;
     private TrailAnchor builtAnchors;
     private float builtSpacing;
     public float DotDeg { get; set; }
@@ -805,25 +772,19 @@ public sealed class MotionCueView
     public float TrailOpacity { get; set; }
     public bool TrailsByDifference { get; set; }
 
-    // The grid, its target spacing in degrees and where C's lines sit; rebuilt only when one of them changes. Lines
-    // between the stars take the latitude-longitude grid's cells whatever the grid; only C6 and C7 use them, on B1's stars.
-    public void SetStars(StarGrid grid, float spacingDeg, TrailAnchor anchors)
+    // The latitude-longitude grid at its target spacing in degrees, and where C's lines sit; rebuilt only when one of
+    // them changes. Its poles each hold a star, which the star anchor keeps vertical.
+    public void SetStars(float spacingDeg, TrailAnchor anchors)
     {
         float spacing = Mathf.Clamp(spacingDeg, LeastSpacingDeg, MostSpacingDeg);
-        if (starField != null && grid == builtGrid && spacing == builtSpacing && anchors == builtAnchors) { return; }
-        builtGrid = grid;
+        if (starField != null && spacing == builtSpacing && anchors == builtAnchors) { return; }
         builtSpacing = spacing;
         builtAnchors = anchors;
         int divisions = Mathf.RoundToInt(180f / spacing);
-        switch (grid)
-        {
-            case StarGrid.Rings: starField = BuildRings(spacing); break;
-            default: starField = BuildLatLonGrid(divisions); break;
-        }
+        starField = BuildLatLonGrid(divisions);
         switch (anchors)
         {
-            case TrailAnchor.Cells: trailField = BuildCellPoints(divisions, 1); break;
-            case TrailAnchor.Quarters: trailField = BuildCellPoints(divisions, 2); break;
+            case TrailAnchor.Cells: trailField = BuildCellPoints(divisions); break;
             default: trailField = starField; break;
         }
         // Spread by the golden ratio, so neighbouring lines' dashes are out of step.
@@ -947,36 +908,12 @@ public sealed class MotionCueView
         return points;
     }
 
-    // Rings sqrt(3)/2 of the spacing apart, each holding as many evenly spaced stars as its circumference takes at the
-    // spacing, every other ring shifted half a step: where neighbouring rings hold about the same number the stars form
-    // equilateral triangles, and nothing crowds at the poles. Rings that differ by a few stars drift in and out of step.
-    private static Vector3[] BuildRings(float spacingDeg)
+    // The centres of the cells of BuildLatLonGrid(latitudeDivisions), as far from its stars as they can be. Toward the
+    // poles, where a ring's points close up, only every so many are kept, so they stay about as far apart along the ring
+    // as across.
+    private static Vector3[] BuildCellPoints(int latitudeDivisions)
     {
-        float spacing = spacingDeg * Mathf.Deg2Rad;
-        int rings = Mathf.RoundToInt(Mathf.PI / (spacing * Mathf.Sqrt(3f) * 0.5f));
-        float step = Mathf.PI / rings;
-        var points = new List<Vector3> { Vector3.up };
-        for (int ring = 1; ring < rings; ring++)
-        {
-            float polar = ring * step, radius = Mathf.Sin(polar), height = Mathf.Cos(polar);
-            int count = Mathf.Max(1, Mathf.RoundToInt(2f * Mathf.PI * radius / spacing));
-            float shift = ring % 2 == 1 ? 0.5f : 0f;
-            for (int i = 0; i < count; i++)
-            {
-                float azimuth = (i + shift) * 2f * Mathf.PI / count;
-                points.Add(new Vector3(radius * Mathf.Sin(azimuth), height, radius * Mathf.Cos(azimuth)));
-            }
-        }
-        points.Add(Vector3.down);
-        return points.ToArray();
-    }
-
-    // Points inside the cells of BuildLatLonGrid(latitudeDivisions), as far from its stars as they can be: split 1 gives
-    // each cell's centre, split 2 the centres of its four quarters. Toward the poles, where a ring's points close up,
-    // only every so many are kept, so they stay about as far apart along the ring as across.
-    private static Vector3[] BuildCellPoints(int latitudeDivisions, int split)
-    {
-        int rings = latitudeDivisions * split, around = 2 * rings;
+        int rings = latitudeDivisions, around = 2 * rings;
         float step = Mathf.PI / rings;
         var points = new List<Vector3>();
         for (int ring = 0; ring < rings; ring++)
@@ -1054,22 +991,16 @@ public sealed class MotionCueView
     // frame.
     private void PutTrails(MotionCueModel cue, Quaternion turn, float clearDeg)
     {
-        bool ownFlow = MotionCueModel.FlowTrails(cue.Variant), centred = MotionCueModel.CentredTrails(cue.Variant);
         float cosClear = Mathf.Cos(clearDeg * Mathf.Deg2Rad), period = Mathf.Max(DashPeriodDeg, 0.1f);
-        float lengthDeg = TrailLengthDeg * (builtAnchors == TrailAnchor.Quarters ? ShortTrail : 1f);
-        float fromDeg = centred ? -0.5f * lengthDeg : 0f;
+        // Lines between the stars are centred on their cell; those on the stars run from them.
+        float fromDeg = builtAnchors == TrailAnchor.Cells ? -0.5f * TrailLengthDeg : 0f;
         float flowDeg = cue.Flow.magnitude, driftDeg = cue.Drift.magnitude;
         Vector3 flowAxis = flowDeg > 0f ? cue.Flow / flowDeg : Vector3.zero;
         Quaternion drift = driftDeg > 0f ? Quaternion.AngleAxis(driftDeg, cue.Drift / driftDeg) : Quaternion.identity;
-        // The view centre's flow per unit of turn, roll left out, and this frame's drift there.
-        Vector2 centreFlow = MotionCueModel.CentreShift(flowAxis), centreDrift = MotionCueModel.CentreShift(cue.Drift);
-        Vector2 centreHeading = centreFlow.normalized;
         // Flow turns a line; Pace's speed along it shows it. With TrailsByDifference only the part of the operator's
         // turn that the head's own turn does not match counts, and never more than the operator's alone: a head turning
         // with the operator hides the lines, and one turning by itself brings none out.
         Vector3 unmatched = cue.Pace - cue.HeadPace;
-        float centreSpeed = Vector2.Dot(MotionCueModel.CentreShift(cue.Pace), centreHeading);
-        float centreUnmatched = Vector2.Dot(MotionCueModel.CentreShift(unmatched), centreHeading);
         for (int i = 0; i < trailField.Length; i++)
         {
             Vector3 d = turn * trailField[i];
@@ -1077,28 +1008,16 @@ public sealed class MotionCueView
             if (scale <= SmallestStar) { continue; }
             // Which way the picture's flow here points against, how fast it goes that way, and how far this frame's
             // drift goes that way.
-            Vector3 along;
-            float speed, step;
-            if (ownFlow)
-            {
-                along = Vector3.Cross(flowAxis, d).normalized;   // a small turn about flowAxis carries d this way
-                speed = Vector3.Dot(Vector3.Cross(cue.Pace, d), along);
-                if (TrailsByDifference) { speed = Mathf.Min(speed, Vector3.Dot(Vector3.Cross(unmatched, d), along)); }
-                step = Vector3.Dot(drift * d - d, along) * Mathf.Rad2Deg;
-            }
-            else
-            {
-                along = new Vector3(centreFlow.x, centreFlow.y, 0f);
-                along = (along - Vector3.Dot(along, d) * d).normalized;
-                speed = TrailsByDifference ? Mathf.Min(centreSpeed, centreUnmatched) : centreSpeed;
-                step = centreFlow.sqrMagnitude > 0f ? Vector2.Dot(centreDrift, centreHeading) : 0f;
-            }
+            Vector3 along = Vector3.Cross(flowAxis, d).normalized;   // a small turn about flowAxis carries d this way
+            float speed = Vector3.Dot(Vector3.Cross(cue.Pace, d), along);
+            if (TrailsByDifference) { speed = Mathf.Min(speed, Vector3.Dot(Vector3.Cross(unmatched, d), along)); }
+            float step = Vector3.Dot(drift * d - d, along) * Mathf.Rad2Deg;
             dashPhases[i] = Mathf.Repeat(dashPhases[i] + Mathf.Clamp(step / period, -MostDashStep, MostDashStep), 1f);
             float shown = TrailOpacity
                 * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(TrailFadeFromDegPerSec, TrailFadeToDegPerSec, speed));
             if (shown > 0f && along.sqrMagnitude > 0.5f)
             {
-                PutTrail(d, along, shown, scale, dashPhases[i], period, cosClear, fromDeg, lengthDeg);
+                PutTrail(d, along, shown, scale, dashPhases[i], period, cosClear, fromDeg, TrailLengthDeg);
             }
         }
     }

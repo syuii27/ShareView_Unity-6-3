@@ -1,4 +1,5 @@
-# Checks the documentation rules in AGENTS.md, DECISIONS.md and docs/index.md and exits with 1 if any file breaks them.
+# Checks the documentation rules in AGENTS.md, DECISIONS.md, docs/index.md and docs/motion-cue-designs.md and exits
+# with 1 if any file breaks them.
 # Run from anywhere: powershell -ExecutionPolicy Bypass -File Tools/check-docs.ps1
 # ASCII only: Windows PowerShell 5.1 misreads UTF-8 scripts without a BOM.
 param([string]$Root = (Split-Path -Parent $PSScriptRoot))
@@ -21,6 +22,9 @@ $rules = @(
     @{ Name = 'commit hash'; Pattern = '\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b' },
     @{ Name = 'decision number'; Pattern = 'D-\d{3}' }
 )
+# The comparison tool's variant names (A1, C2) are temporary debugging labels, allowed only in its two documents.
+$variantName = '(?<![A-Za-z0-9])[A-C][0-9](?![A-Za-z0-9])'
+$variantDocs = @('motion-cue-designs.md', 'motion-cue-tool.md')
 
 # DECISIONS.md: '## ' topics hold only '### ' entries, and each entry states its reason and when to reopen it.
 function Test-Decisions([string]$text) {
@@ -83,6 +87,10 @@ foreach ($file in $files) {
     foreach ($rule in $rules) {
         $count = [regex]::Matches($text, $rule.Pattern).Count
         if ($count -gt 0) { $problems += "$count $($rule.Name)" }
+    }
+    if ($variantDocs -notcontains $file.Name) {
+        $count = [regex]::Matches($text, $variantName).Count
+        if ($count -gt 0) { $problems += "$count variant names" }
     }
     $status = if ($problems.Count -gt 0) { 'FAIL' } else { 'ok' }
     if ($problems.Count -gt 0) { $failed = $true }
