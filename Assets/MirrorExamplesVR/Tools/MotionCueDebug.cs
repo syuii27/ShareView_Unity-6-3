@@ -9,11 +9,28 @@ using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug: A1 parallel white lines from fixed dots on an octagon, showing the relative turn
 // since the low-passed relative speed reached a threshold; B1 a latitude-longitude star sphere around the eye, fixed in
-// the room and turned by k times the operator's own motion all the time; C1 and C2 B1's stars kept in the room, each
-// with a line of fixed length along which dashes drift against the picture's flow at that line: C1's lines run from
-// the stars, C2's are centred between them (TrailAnchor).
+// the room and turned by k times the operator's own motion all the time; C1 to C4 keep B1's stars in the room, each
+// star or cell with a line of fixed length along the picture's flow there, its dashes drifting against the flow.
+// C1's lines run from the stars, the others are centred between them (TrailAnchor). C3 and C4 have longer lines and
+// dashes that move without stopping, kept whole outside the clear centre (LineLook).
 // Rules, parameters and reasons: docs/motion-cue-designs.md, layouts: docs/star-layout.md.
-public enum MotionCueVariant { A1, B1, C1, C2 }
+public enum MotionCueVariant { A1, B1, C1, C2, C3, C4 }
+
+// How one C variant's lines look and move, tunable in the Inspector while the tool runs. Angles are degrees of visual
+// angle.
+[System.Serializable]
+public class LineLook
+{
+    [Tooltip("Opacity at full speed; also the menu's page 5.")] public float opacity = 1f;
+    public float lengthDeg = 5f, widthDeg = 0.5f;
+    [Tooltip("From one dash to the next along the line.")] public float dashPeriodDeg = 2.5f;
+    [Tooltip("Each end fades in over this length. With length less this equal to the dash period, a line's total brightness stays even as dashes pass.")]
+    public float taperDeg = 1f;
+    [Tooltip("Dashes go by the smoothed speed held through repeated frames instead of this frame's turn, so they do not stop and start.")]
+    public bool steadyDrift;
+    [Tooltip("A line any part of which would enter the clear centre is not drawn, and none narrows near it: it fades in by opacity where the stars grow instead of being cut and shrunk.")]
+    public bool keepWhole;
+}
 
 // Where C's lines sit: on the stars, or at the centres of the latitude-longitude grid's cells, clear of the stars
 // (MotionCueView.BuildCellPoints).
@@ -26,30 +43,52 @@ public enum TrailAnchor { Stars, Cells }
 // trigger steps the right stick through none and the pages in BuildPages, the same for every variant.
 public sealed class MotionCueDebug : MonoBehaviour
 {
-    // Tunable in the Inspector while the tool runs; those in BuildPages also with the right stick. Only k and depth are
-    // per variant; the rest is shared by the variants that use it. Angles are degrees of visual angle, times are seconds.
+    // Tunable in the Inspector while the tool runs; those in BuildPages also with the right stick. k, depth and C's
+    // lineLooks are per variant; the rest is shared by the variants that use it. Angles are degrees of visual angle,
+    // times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] gain = { 0.6f, 0f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
+    public float[] gain = { 0.6f, 0f, 1f, 1f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
     public float thresholdDegPerSec = 8f;   // A1's lines, see MotionCueRule
     public float cutoffHz = 1f;   // the low-pass on the relative speed that A1 tests, see MotionCueRule
-    // Per variant, an index into DepthMetres: A1 0.3 m, where the dropdown's dots are; the stars 0.7 m, the middle of the
-    // 0.6 to 0.8 m they are to be chosen from.
-    public int[] depthLevel = { 2, 6, 6, 6 };
-    // C's lines' opacity per variant, at full speed; C2 starts at half, less conspicuous. Unused by A1 and B.
-    public float[] trailOpacity = { 1f, 1f, 1f, 0.5f };
+    // Per variant, an index into DepthMetres: A1 0.3 m, where the dropdown's dots are; the stars 0.8 m.
+    public int[] depthLevel = { 2, 7, 7, 7, 7, 7 };
     public float centreDeg = 50f;   // diameter of the cue-free centre, see MotionCueView.Place
+    // How far below the view axis the cue-free centre sits. The headset shows 44 degrees up and 55 down from the axis
+    // (each eye's projection, read while worn), so the middle of what is seen is 5.5 degrees below it.
+    public float centreDownDeg = 5.5f;
     public float lineDeg = 12f;   // A1's longest line
     public float dotDeg = 2.9f, starDeg = 1f;
     // The dot sprite (CircleMaskwithblack) is white outside a black core of 0.444 of its diameter; lines are as wide as that ring.
     private const float DotRingFraction = 0.278f;
-    public float starSpacingDeg = 10f;   // the stars' target spacing, see MotionCueView.SetStars
-    // C's lines: length, width and dash period, and the picture's flow speed at the star (degrees a second) from which
-    // a line shows and at which it is full, see MotionCueView.PutTrails.
-    public float trailLengthDeg = 5f, trailWidthDeg = 0.5f, dashPeriodDeg = 2.5f;
+    public float starSpacingDeg = 15f;   // the stars' target spacing, see MotionCueView.SetStars
+    // Stars and lines grow from nothing at the clear centre's edge to full size this far beyond it; none further out
+    // from the view centre than starOuterDeg.
+    public float starFadeDeg = 5f, starOuterDeg = 75f;
+    // The picture's flow speed at a C line (degrees a second) from which it shows and at which it is full, see
+    // MotionCueView.PutTrails.
     public float trailFadeFromDegPerSec = 5f, trailFadeToDegPerSec = 30f;
     public float trailShowSmoothing = 0.1f;   // the time constant of the speed that shows C's lines, see MotionCueRule
+    // The time constant of the speed that turns C's lines, and how long it holds through repeated frames, see
+    // MotionCueModel.
+    public float flowSmoothing = 0.2f, stillHold = 0.17f;
+    // A frame moves dashes at most this share of a period; a line narrower than thinnestLineDeg fades instead of
+    // narrowing further, see MotionCueView.
+    public float mostDashStep = 0.45f, thinnestLineDeg = 0.1f;
     // Show C's lines by how much faster the operator turns than the participant's head, see MotionCueView.PutTrails.
     public bool trailsByDifference;
+    // C1 to C4 in order. C1 and C2 as they were (C2 at half opacity, less conspicuous). C3 and C4 follow one rule from
+    // their length L: dash period 0.75 L and each end's fade 0.25 L, so length less one end's fade equals the period and
+    // a line's total brightness stays even as dashes pass. C4 is shorter, leaving clearer gaps where rows of lines
+    // close up (docs/line-look.md).
+    public LineLook[] lineLooks =
+    {
+        new LineLook(),
+        new LineLook { opacity = 0.5f },
+        new LineLook { opacity = 0.5f, lengthDeg = 10f, dashPeriodDeg = 7.5f, taperDeg = 2.5f, steadyDrift = true,
+            keepWhole = true },
+        new LineLook { opacity = 0.5f, lengthDeg = 8f, dashPeriodDeg = 6f, taperDeg = 2f, steadyDrift = true,
+            keepWhole = true },
+    };
 
     private const int PointAMaskIndex = 5;
     private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
@@ -58,7 +97,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private const string Degree = "°", Current = "<color=#FFD54A>", Hint = "<size=80%><color=#BBBBBB>";
     private static readonly string[] Titles = { "A1 turn lines", "B1 stars", "C1 trails from stars",
-        "C2 trails between stars" };
+        "C2 trails between stars", "C3 10° lines, 7.5° dashes", "C4 8° lines, 6° dashes" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
 
     private readonly MotionCueModel model = new MotionCueModel();
@@ -132,9 +171,15 @@ public sealed class MotionCueDebug : MonoBehaviour
             new[] { new Setting("size", 0.1f, 0.5f, 6f, () => dotDeg, x => dotDeg = x, lines, () => Number(dotDeg) + Degree),
                 new Setting("size", 0.1f, 0.5f, 4f, () => starDeg, x => starDeg = x, stars, () => Number(starDeg) + Degree) },
             new[] { new Setting("spacing", 1f, 6f, 20f, () => starSpacingDeg, x => starSpacingDeg = x, stars, SpacingShown) },
-            new[] { new Setting("opacity", 0.1f, 0.1f, 1f, () => trailOpacity[current], x => trailOpacity[current] = x,
-                MotionCueModel.HasTrails, () => Number(trailOpacity[current])) },
+            new[] { new Setting("opacity", 0.1f, 0.1f, 1f, () => Look().opacity, x => Look().opacity = x,
+                MotionCueModel.HasTrails, () => Number(Look().opacity)) },
         };
+    }
+
+    // The current variant's line look; only for C variants.
+    private LineLook Look()
+    {
+        return lineLooks[current - (int)MotionCueVariant.C1];
     }
 
     // Some notches give the same grid, so the count shows whether one changed anything.
@@ -257,13 +302,15 @@ public sealed class MotionCueDebug : MonoBehaviour
         view.DotDeg = dotDeg;
         view.LineWidthDeg = dotDeg * DotRingFraction;
         view.StarDeg = starDeg;
-        view.TrailLengthDeg = trailLengthDeg;
-        view.TrailWidthDeg = trailWidthDeg;
-        view.DashPeriodDeg = dashPeriodDeg;
         view.TrailFadeFromDegPerSec = trailFadeFromDegPerSec;
         view.TrailFadeToDegPerSec = trailFadeToDegPerSec;
-        view.TrailOpacity = trailOpacity[current];
+        view.Look = MotionCueModel.HasTrails(Variants[current]) ? Look() : null;
         view.TrailsByDifference = trailsByDifference;
+        view.StarFadeDeg = starFadeDeg;
+        view.StarOuterDeg = starOuterDeg;
+        view.MostDashStep = mostDashStep;
+        view.CentreDownDeg = centreDownDeg;
+        view.ThinnestTrailDeg = thinnestLineDeg;
         view.Draw(model, (float)unitsPerTan.Invoke(cam, null), Quaternion.Inverse(starAnchor) * cam.subcamera.transform.rotation,
             centreDeg, lineDeg);
         if (label.activeSelf && Time.time >= labelUntil) { label.SetActive(false); }
@@ -278,6 +325,8 @@ public sealed class MotionCueDebug : MonoBehaviour
             LineDeg = lineDeg,
             CutoffHz = cutoffHz,
             ShowSmoothing = trailShowSmoothing,
+            FlowSmoothing = flowSmoothing,
+            StillHold = stillHold,
         };
     }
 
@@ -520,7 +569,7 @@ public struct MotionCueRule
     // A1's lines are out while the low-passed relative speed is at least this many degrees a second.
     public float ThresholdDegPerSec;
     // k. A1: line degrees per degree of relative turn. B: the stars' turn per degree of the operator's turn. C: the
-    // dashes' drift per degree of the picture's flow at their star.
+    // dashes' drift per degree of the picture's flow at their line.
     public float Gain;
     public float LineDeg;   // A1's tips stay within this of their dots
     // The second-order Butterworth low-pass on the relative speed that A1 tests. The replay's steps and repeated frames
@@ -535,6 +584,8 @@ public struct MotionCueRule
     // (28% at 0.1 s, even 72 Hz), probably because OperatorPacer carries what is left of a step into the next one and so
     // evens out the recording's uneven steps.
     public float ShowSmoothing;
+    // The time constant of C's Flow, which turns the lines, and the longest still it holds through (MotionCueModel).
+    public float FlowSmoothing, StillHold;
 }
 
 // The rules of one cue, without drawing, run once per rendered frame. Turns are rotation vectors: the axis times the
@@ -545,8 +596,8 @@ public struct MotionCueRule
 // turn, all the time, with no gate and no smoothing: in the participant's view they move by k times the operator's turn
 // less the head's. C's do not, so they stay in the room; each has a line of fixed length pointing against the picture's
 // flow there, turned by the smoothed flow and shown by the same flow smoothed less (or by what the head's turn leaves
-// of it, see MotionCueView.PutTrails), with dashes drifting along it by gain times this frame's flow, unsmoothed:
-// the dashes carry the motion, so the line never has to grow and start again (MotionCueView.PutTrails).
+// of it, see MotionCueView.PutTrails), with dashes drifting along it by gain times this frame's flow, unsmoothed, or
+// by SteadyDrift: the dashes carry the motion, so the line never has to grow and start again (MotionCueView.PutTrails).
 public sealed class MotionCueModel
 {
     public MotionCueVariant Variant { get; private set; }
@@ -556,6 +607,8 @@ public sealed class MotionCueModel
     public Vector3 Flow { get; private set; }   // C: the operator's own turn about the view axes, smoothed, a second
     public Vector3 Pace { get; private set; }   // C: the same turn smoothed by the rule's ShowSmoothing
     public Vector3 Drift { get; private set; }   // C: gain times the operator's own turn this frame about the view axes
+    // C: gain times Pace over this frame, which goes on through the stills Pace holds through, so it has no stops
+    public Vector3 SteadyDrift { get; private set; }
     public Vector3 HeadPace { get; private set; }   // C: the participant's head turn about its own axes, as Pace
 
     private const float LongestPiece = 1f / 240f;   // the low-pass is stepped in pieces no longer than this
@@ -566,11 +619,11 @@ public sealed class MotionCueModel
     // 12% (editor, the same replayed frames). Showing lines by a speed that falls slowly instead hid the dips but left
     // lines visible while Flow turned round when the operator turned back (swings over 10 degrees a frame about 20
     // times a minute, offline). A still is a step that turns the view less than StillDeg; Flow holds from the first of
-    // a row of them until a step turns again, at most StillHold, so a real stop still takes the lines away. Judged by
-    // the turn shown each frame instead, a still went unnoticed while turn left over from the step before was still
-    // being shown: at 50 to 67 fps the ripple was 17% against 12.5%, at an even 72 Hz 13% either way (same inputs,
-    // offline).
-    private const float FlowSmoothing = 0.2f, StillHold = 0.17f, StillDeg = 0.001f;
+    // a row of them until a step turns again, at most the rule's StillHold, so a real stop still takes the lines away.
+    // Judged by the turn shown each frame instead, a still went unnoticed while turn left over from the step before was
+    // still being shown: at 50 to 67 fps the ripple was 17% against 12.5%, at an even 72 Hz 13% either way (same
+    // inputs, offline). The values above are for FlowSmoothing 0.2 s and StillHold 0.17 s.
+    private const float StillDeg = 0.001f;
     private bool still;   // C: the latest step was a still
     private float stillFor;   // C: seconds since the first of the latest row of stills arrived
 
@@ -586,7 +639,7 @@ public sealed class MotionCueModel
 
     public static TrailAnchor Anchors(MotionCueVariant variant)
     {
-        return variant == MotionCueVariant.C2 ? TrailAnchor.Cells : TrailAnchor.Stars;
+        return HasTrails(variant) && variant != MotionCueVariant.C1 ? TrailAnchor.Cells : TrailAnchor.Stars;
     }
 
     // How the operator's picture turned in the participant's view between two samples, about all three axes. The two
@@ -636,7 +689,7 @@ public sealed class MotionCueModel
         Shown = false;
         Tip = Vector2.zero;
         StarTurn = Quaternion.identity;
-        Flow = Pace = Drift = HeadPace = Vector3.zero;
+        Flow = Pace = Drift = SteadyDrift = HeadPace = Vector3.zero;
         still = false;
         stillFor = 0f;
         speed = speedRate = Vector2.zero;
@@ -663,12 +716,13 @@ public sealed class MotionCueModel
             // The head holds through the operator's stills too, though it has none of its own: held alone, the
             // operator's speed outlasted the head's when both stopped together, and the lines shown by their difference
             // came out at the stop.
-            if (dt > 0f && !(still && stillFor <= StillHold))
+            if (dt > 0f && !(still && stillFor <= rule.StillHold))
             {
-                Flow = Smoothed(Flow, viewStep / dt, dt, FlowSmoothing);
+                Flow = Smoothed(Flow, viewStep / dt, dt, rule.FlowSmoothing);
                 Pace = Smoothed(Pace, viewStep / dt, dt, rule.ShowSmoothing);
                 HeadPace = Smoothed(HeadPace, headStep / dt, dt, rule.ShowSmoothing);
             }
+            SteadyDrift = Pace * (dt * rule.Gain);
             return;
         }
         if (!HasLines(Variant))
@@ -729,12 +783,10 @@ public sealed class MotionCueView
     private const float PlaneZ = -2f, SmallestStar = 0.03f;
     // The star grid covers the whole sphere, turned against the head and by the cue, so no turn ever reaches an edge.
     // No star inside the clear circle; stars grow from nothing at its edge to full size StarFadeDeg further out.
-    // StarsPrepared images are made up front, more than the default spacing draws (about 250); finer grids add what
+    // StarsPrepared images are made up front, more than a 10 degree spacing draws (about 250); finer grids add what
     // they need.
     private const int StarsPrepared = 400, CutSteps = 12;
-    private const float LeastSpacingDeg = 6f, MostSpacingDeg = 20f;
-    private const float StarFadeDeg = 5f, StarOuterDeg = 75f, NearestPlaneCos = 0.1f;
-    private static readonly float CosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad);
+    private const float LeastSpacingDeg = 6f, MostSpacingDeg = 20f, NearestPlaneCos = 0.1f;
     // Trails, then lines, behind dots and stars: the trails' object is kept first among the plane's children.
     private readonly Image[] lines = new Image[8], dots = new Image[8];
     private readonly List<Image> stars = new List<Image>(StarsPrepared);
@@ -745,32 +797,36 @@ public sealed class MotionCueView
     private readonly List<Color32> trailColours = new List<Color32>();
     private readonly List<Vector2> trailUVs = new List<Vector2>();
     private readonly List<int> trailTriangles = new List<int>();
-    // C's dashes: a raised cosine along the line, repeating every DashPeriodDeg. A dash moved more than half a period in
+    // C's dashes: a raised cosine along the line, repeating every dashPeriodDeg. A dash moved more than half a period in
     // a frame can be seen moving either way (Groth 2026), so a frame's drift stops at MostDashStep of a period. Each end
-    // of a line fades over TrailTaper of its length, so dashes come in at one end and leave at the other gradually; a
-    // line cut at the clear circle fades the same way before the cut. A line narrower than ThinnestTrailDeg, about two
-    // of the headset's pixels, would break up into pixels as it moves, so when its anchor shrinks it stops narrowing
-    // there and fades instead, keeping width times opacity.
+    // of a line fades over the look's taperDeg, so dashes come in at one end and leave at the other gradually; a line
+    // cut at the clear circle fades the same way before the cut. A line narrower than ThinnestTrailDeg, about two of the
+    // headset's pixels, would break up into pixels as it moves, so when its anchor shrinks it stops narrowing there and
+    // fades instead, keeping width times opacity.
     private const int DashTexels = 64;
-    private const float MostDashStep = 0.45f, TrailTaper = 0.2f, ThinnestTrailDeg = 0.1f;
     private readonly Texture2D dashes;
     private readonly float[] marks = new float[4];
     private float[] dashPhases;   // per anchor of trailField: how far its dashes have moved, in periods
     private int linesUsed, dotsUsed, starsUsed, trailsUsed;
     private float unitsPerTan;   // also the eye's distance from the plane in the plane's own units
+    // The middle of the clear circle and of the cue's reach, CentreDownDeg below the view axis. Positions still project
+    // onto the plane about the view axis; only angles from the centre are taken about this.
+    private Vector3 centre = Vector3.forward;
+    public float CentreDownDeg { get; set; }
     private Vector3[] starField, trailField;   // the stars, and where C's lines sit, which may be the stars
     private TrailAnchor builtAnchors;
     private float builtSpacing;
     public float DotDeg { get; set; }
     public float LineWidthDeg { get; set; }
     public float StarDeg { get; set; }
-    public float TrailLengthDeg { get; set; }
-    public float TrailWidthDeg { get; set; }
-    public float DashPeriodDeg { get; set; }
+    public float StarFadeDeg { get; set; }
+    public float StarOuterDeg { get; set; }
     public float TrailFadeFromDegPerSec { get; set; }
     public float TrailFadeToDegPerSec { get; set; }
-    public float TrailOpacity { get; set; }
+    public LineLook Look { get; set; }   // the current C variant's, null for the others
     public bool TrailsByDifference { get; set; }
+    public float MostDashStep { get; set; }
+    public float ThinnestTrailDeg { get; set; }
 
     // The latitude-longitude grid at its target spacing in degrees, and where C's lines sit; rebuilt only when one of
     // them changes. Its poles each hold a star, which the star anchor keeps vertical.
@@ -861,6 +917,8 @@ public sealed class MotionCueView
         linesUsed = dotsUsed = starsUsed = 0;
         ClearTrails();
         this.unitsPerTan = unitsPerTan;
+        float down = CentreDownDeg * Mathf.Deg2Rad;
+        centre = new Vector3(0f, -Mathf.Sin(down), Mathf.Cos(down));
         if (unitsPerTan > 0f) { Place(cue, headTurn, centreDeg * 0.5f, lineDeg); }
         HideUnused();
         ShowTrails();
@@ -939,10 +997,12 @@ public sealed class MotionCueView
             return;
         }
         float length = cue.Tip.magnitude, off = (clearDeg + lineDeg) * Mathf.Deg2Rad;
+        Quaternion toCentre = Quaternion.FromToRotation(Vector3.forward, centre);
         for (int i = 0; i < dots.Length; i++)
         {
             float around = i * 45f * Mathf.Deg2Rad;
-            Vector3 dot = new Vector3(Mathf.Sin(off) * Mathf.Cos(around), Mathf.Sin(off) * Mathf.Sin(around), Mathf.Cos(off));
+            Vector3 dot = toCentre
+                * new Vector3(Mathf.Sin(off) * Mathf.Cos(around), Mathf.Sin(off) * Mathf.Sin(around), Mathf.Cos(off));
             if (cue.Shown && length > 0f) { PutLine(dot, Along(dot, cue.Tip / length, length)); }
             PutMark(dots[dotsUsed++], dot, DotDeg);
         }
@@ -978,33 +1038,40 @@ public sealed class MotionCueView
     }
 
     // How large a star or line at the unit direction d is drawn: nothing inside the clear circle or too far out to be
-    // seen, growing to 1 over StarFadeDeg beyond the circle's edge. d.z is the cosine of its angle from the view centre.
-    private static float Growth(Vector3 d, float clearDeg)
+    // seen, growing to 1 over StarFadeDeg beyond the circle's edge, all measured from centre.
+    private float Growth(Vector3 d, float clearDeg)
     {
-        if (d.z < CosOuter) { return 0f; }
-        float beyondDeg = Mathf.Acos(Mathf.Min(d.z, 1f)) * Mathf.Rad2Deg - clearDeg;
-        return beyondDeg > 0f ? MotionCueModel.EdgeScale(beyondDeg, StarFadeDeg) : 0f;
+        float cos = Vector3.Dot(d, centre);
+        if (cos < Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad)) { return 0f; }
+        float beyondDeg = Mathf.Acos(Mathf.Min(cos, 1f)) * Mathf.Rad2Deg - clearDeg;
+        return beyondDeg > 0f ? MotionCueModel.EdgeScale(beyondDeg, Mathf.Max(StarFadeDeg, 0.01f)) : 0f;
     }
 
-    // C's lines at their anchors on the star sphere, as wide as TrailWidthDeg times the anchor's growth, down to the
-    // thinnest PutTrail draws. Drawing them also moves their dashes on by this frame's drift, so Draw is called once a
-    // frame.
+    // C's lines at their anchors on the star sphere, as wide as the look's widthDeg times the anchor's growth, down to
+    // the thinnest PutTrail draws. Drawing them also moves their dashes on by this frame's drift, so Draw is called once
+    // a frame.
     private void PutTrails(MotionCueModel cue, Quaternion turn, float clearDeg)
     {
-        float cosClear = Mathf.Cos(clearDeg * Mathf.Deg2Rad), period = Mathf.Max(DashPeriodDeg, 0.1f);
+        LineLook look = Look;
+        if (look == null) { return; }
+        float cosClear = Mathf.Cos(clearDeg * Mathf.Deg2Rad), period = Mathf.Max(look.dashPeriodDeg, 0.1f);
         // Lines between the stars are centred on their cell; those on the stars run from them.
-        float fromDeg = builtAnchors == TrailAnchor.Cells ? -0.5f * TrailLengthDeg : 0f;
-        float flowDeg = cue.Flow.magnitude, driftDeg = cue.Drift.magnitude;
+        float fromDeg = builtAnchors == TrailAnchor.Cells ? -0.5f * look.lengthDeg : 0f;
+        float flowDeg = cue.Flow.magnitude;
         Vector3 flowAxis = flowDeg > 0f ? cue.Flow / flowDeg : Vector3.zero;
-        Quaternion drift = driftDeg > 0f ? Quaternion.AngleAxis(driftDeg, cue.Drift / driftDeg) : Quaternion.identity;
+        Vector3 driftTurn = look.steadyDrift ? cue.SteadyDrift : cue.Drift;
+        float driftDeg = driftTurn.magnitude;
+        Quaternion drift = driftDeg > 0f ? Quaternion.AngleAxis(driftDeg, driftTurn / driftDeg) : Quaternion.identity;
         // Flow turns a line; Pace's speed along it shows it. With TrailsByDifference only the part of the operator's
         // turn that the head's own turn does not match counts, and never more than the operator's alone: a head turning
         // with the operator hides the lines, and one turning by itself brings none out.
         Vector3 unmatched = cue.Pace - cue.HeadPace;
+        float cosOuter = Mathf.Cos(StarOuterDeg * Mathf.Deg2Rad), lengthRad = look.lengthDeg * Mathf.Deg2Rad;
         for (int i = 0; i < trailField.Length; i++)
         {
             Vector3 d = turn * trailField[i];
-            float scale = Growth(d, clearDeg);
+            // A whole line only has to be in view; a cut one is drawn only from the centre's edge out, growing there.
+            float scale = look.keepWhole ? (Vector3.Dot(d, centre) < cosOuter ? 0f : 1f) : Growth(d, clearDeg);
             if (scale <= SmallestStar) { continue; }
             // Which way the picture's flow here points against, how fast it goes that way, and how far this frame's
             // drift goes that way.
@@ -1013,25 +1080,32 @@ public sealed class MotionCueView
             if (TrailsByDifference) { speed = Mathf.Min(speed, Vector3.Dot(Vector3.Cross(unmatched, d), along)); }
             float step = Vector3.Dot(drift * d - d, along) * Mathf.Rad2Deg;
             dashPhases[i] = Mathf.Repeat(dashPhases[i] + Mathf.Clamp(step / period, -MostDashStep, MostDashStep), 1f);
-            float shown = TrailOpacity
+            float shown = look.opacity
                 * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(TrailFadeFromDegPerSec, TrailFadeToDegPerSec, speed));
-            if (shown > 0f && along.sqrMagnitude > 0.5f)
+            if (shown <= 0f || along.sqrMagnitude <= 0.5f) { continue; }
+            if (look.keepWhole)
             {
-                PutTrail(d, along, shown, scale, dashPhases[i], period, cosClear, fromDeg, TrailLengthDeg);
+                // Nothing within the centre: the line's nearest point to the centre has to be outside it, and the line
+                // comes in where the stars grow.
+                float start = fromDeg * Mathf.Deg2Rad, nearestDeg = Mathf.Acos(Mathf.Min(1f,
+                    HighestZ(d, along, start, start + lengthRad))) * Mathf.Rad2Deg;
+                shown *= Mathf.SmoothStep(0f, 1f, (nearestDeg - clearDeg) / Mathf.Max(StarFadeDeg, 0.01f));
+                if (shown <= 0f) { continue; }
             }
+            PutTrail(d, along, shown, scale, dashPhases[i], period, cosClear, fromDeg, look);
         }
     }
 
-    // A line on the great circle through the anchor d along the unit tangent along, from fromDeg to fromDeg + lengthDeg
-    // (negative is behind the anchor), cut where it would enter the clear circle, whose edge is at the cosine cosClear
-    // from the view centre. The anchor is outside; only the ends are tested, which for a line of a few degrees is enough.
-    // Both ends of the part drawn fade over TrailTaper of the full length. shown scales the opacity of the whole line,
-    // and scale, its anchor's growth, the width. The dash texture runs along it moved phase periods on, so the dashes go
-    // the way of along as phase grows. Sections go from the start, two vertices each, facing the eye.
+    // A line on the great circle through the anchor d along the unit tangent along, from fromDeg on for the look's
+    // lengthDeg (negative is behind the anchor), cut where it would enter the clear circle, whose edge is at the cosine
+    // cosClear from the centre. The anchor is outside; only the ends are tested, which for a line of a few degrees is
+    // enough. Both ends of the part drawn fade over the look's taperDeg. shown scales the opacity of the whole line, and
+    // scale, its anchor's growth, the width. The dash texture runs along it moved phase periods on, so the dashes go the
+    // way of along as phase grows. Sections go from the start, two vertices each, facing the eye.
     private void PutTrail(Vector3 d, Vector3 along, float shown, float scale, float phase, float period, float cosClear,
-        float fromDeg, float lengthDeg)
+        float fromDeg, LineLook look)
     {
-        float length = lengthDeg * Mathf.Deg2Rad, taper = length * TrailTaper;
+        float length = look.lengthDeg * Mathf.Deg2Rad, taper = Mathf.Max(look.taperDeg, 0.001f) * Mathf.Deg2Rad;
         if (length <= 0f) { return; }
         float start = fromDeg * Mathf.Deg2Rad, end = start + length;
         if (Inside(d, along, end, cosClear)) { end = CutAngle(d, along, 0f, end, cosClear); }
@@ -1044,11 +1118,11 @@ public sealed class MotionCueView
         marks[count++] = start + fade;
         if (end - fade > start + fade) { marks[count++] = end - fade; }
         marks[count++] = end;
-        float widthDeg = TrailWidthDeg * scale;
-        if (widthDeg < ThinnestTrailDeg)
+        float widthDeg = look.widthDeg * scale, thinnest = Mathf.Max(ThinnestTrailDeg, 0.001f);
+        if (widthDeg < thinnest)
         {
-            shown *= widthDeg / ThinnestTrailDeg;
-            widthDeg = ThinnestTrailDeg;
+            shown *= widthDeg / thinnest;
+            widthDeg = thinnest;
         }
         float halfWidth = widthDeg * 0.5f * Mathf.Deg2Rad * unitsPerTan;
         int first = trailVertices.Count;
@@ -1056,12 +1130,12 @@ public sealed class MotionCueView
         {
             float s = marks[j];
             Vector3 p = d * Mathf.Cos(s) + along * Mathf.Sin(s), heading = along * Mathf.Cos(s) - d * Mathf.Sin(s);
-            Vector3 centre = (p - Vector3.forward) * unitsPerTan, side = Vector3.Cross(p, heading) * halfWidth;
+            Vector3 at = (p - Vector3.forward) * unitsPerTan, side = Vector3.Cross(p, heading) * halfWidth;
             float u = s * Mathf.Rad2Deg / period - phase;
-            var colour = new Color32(255, 255, 255,
-                (byte)Mathf.RoundToInt(255f * shown * Mathf.Clamp01(Mathf.Min(s - start, end - s) / taper)));
-            trailVertices.Add(centre - side);
-            trailVertices.Add(centre + side);
+            float ramp = Mathf.Clamp01(Mathf.Min(s - start, end - s) / taper);
+            var colour = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(255f * Mathf.Clamp01(shown * ramp)));
+            trailVertices.Add(at - side);
+            trailVertices.Add(at + side);
             trailUVs.Add(new Vector2(u, 0f));
             trailUVs.Add(new Vector2(u, 1f));
             trailColours.Add(colour);
@@ -1078,15 +1152,26 @@ public sealed class MotionCueView
         trailsUsed++;
     }
 
-    // Whether the point s radians along the great circle from d toward along is inside the clear circle.
-    private static bool Inside(Vector3 d, Vector3 along, float s, float cosClear)
+    // The highest cosine from centre, so the nearest point to it, on the great circle from d toward along between start
+    // and end radians: at an end, or where the cosine dc cos s + ac sin s peaks between them.
+    private float HighestZ(Vector3 d, Vector3 along, float start, float end)
     {
-        return d.z * Mathf.Cos(s) + along.z * Mathf.Sin(s) > cosClear;
+        float dc = Vector3.Dot(d, centre), ac = Vector3.Dot(along, centre);
+        float highest = Mathf.Max(dc * Mathf.Cos(start) + ac * Mathf.Sin(start), dc * Mathf.Cos(end) + ac * Mathf.Sin(end));
+        float peak = Mathf.Atan2(ac, dc);
+        if (peak > start && peak < end) { highest = Mathf.Max(highest, new Vector2(dc, ac).magnitude); }
+        return highest;
+    }
+
+    // Whether the point s radians along the great circle from d toward along is inside the clear circle.
+    private bool Inside(Vector3 d, Vector3 along, float s, float cosClear)
+    {
+        return Vector3.Dot(d, centre) * Mathf.Cos(s) + Vector3.Dot(along, centre) * Mathf.Sin(s) > cosClear;
     }
 
     // Where the great circle from d toward along crosses the clear circle's edge between the angles outside and inside
     // (from d, either sign), by bisection; the result is on the outside.
-    private static float CutAngle(Vector3 d, Vector3 along, float outside, float inside, float cosClear)
+    private float CutAngle(Vector3 d, Vector3 along, float outside, float inside, float cosClear)
     {
         for (int i = 0; i < CutSteps; i++)
         {
