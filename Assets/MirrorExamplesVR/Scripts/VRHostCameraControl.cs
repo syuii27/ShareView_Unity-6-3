@@ -148,6 +148,7 @@ public class VRHostCameraControl : NetworkBehaviour
     // Mask code 15: the star-and-line cue, drawn over the NoMask view while a local replay plays (LateUpdate).
     private const int StarLineMask = 15;
     private StarLineCue starLine;
+    private readonly FrameLog frameLog = new FrameLog();
 
     // Dropdown index -> mask code; the mask dropdown's options are written from this table (SetMaskOptions).
     // Codes 9-14 were removed cues (13 and 14 PointA and PointB) and are not reused, so older logs stay unambiguous.
@@ -595,6 +596,7 @@ public class VRHostCameraControl : NetworkBehaviour
                     participantspos.Add(TempPosition);
                     participantsrot.Add(subcamera.transform.rotation);
                     if (participantsframe != null) { participantsframe.Add(index); }
+                    frameLog.Step(index);
                     // Debug.Log(TempBoxpositions[0]);
                     for(int i = 0; i < 30; i++){
                         Boxes[i].transform.position = TempBoxpositions[i];
@@ -871,6 +873,7 @@ public class VRHostCameraControl : NetworkBehaviour
             };
             File.WriteAllText(Path.Combine(dir, "SessionMeta_" + suffix),
                 JsonConvert.SerializeObject(meta, Formatting.Indented, setting));
+            frameLog.Save(Path.Combine(dir, "FrameLog_" + Path.ChangeExtension(suffix, ".csv")));
 
             Debug.Log("LocalReplay: observer log saved -> " + dir);
         }
@@ -1267,6 +1270,7 @@ public class VRHostCameraControl : NetworkBehaviour
         {
             starLine.Frame(index, TempRotation, subcamera.transform.rotation, Time.deltaTime, CueUnitsPerTan());
         }
+        if (localReplayMode && play) { frameLog.Frame(subcamera.transform.rotation); }
     }
 
     // Play the record
@@ -1298,6 +1302,9 @@ public class VRHostCameraControl : NetworkBehaviour
             participantsrot = new List<Quaternion>();
             participantsframe = new List<int>();
             replayStartUtc = DateTime.UtcNow;
+            // Room for 150 frames a second plus slack, above any refresh rate the replay runs at.
+            int replaySteps = actionrecord.Numofactions(recordtype) / Mathf.Max(1, ReplayFrameStep()) + 1;
+            frameLog.Begin(Mathf.CeilToInt(replaySteps * frameRateInterval * 150f) + 600);
 
             // Snapshot controller state once so SetObserverControllersVisible(true) later honors
             // whatever the user (or mask code) had configured before playback started.

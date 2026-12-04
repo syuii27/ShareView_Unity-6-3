@@ -7,15 +7,14 @@
 
 ## 计划
 不做：新录制或改录制文件；多日实验；工具里加连线星场；纹理类提示；改共享画面；限帧到 60（不整除 72 会抖）。
-1. 回放与帧率（大致计划，开始时细化并确认）。目标：exe 戴头显时两条件每步帧数相同、无迟到帧，再定步率。不做：插值相机与箱子（属改共享画面）；改日志格式；Android 构建。
-现状：回放暂定每秒 12 步（0.8 倍速，约 315、287 秒），头显里与 13 步差别不大；录制约三分之一帧重复，补帧后方块最抖，按更新时刻重排或略好但不确定；箱子因此每 1/12 或 1/6 秒跳一次。exe 下 NoMask 50 至 67 fps，见 docs/observer-logs.md；编辑器戴头显两条件 69 至 71 fps、迟到帧 1% 至 4%，轮间差大于条件差，见 docs/replay-timing.md。不用 Sub Camera 的遮罩下它仍渲染、每帧写缺深度缓冲警告，临时关掉后 69.1 fps，仅一次。ASW 全关，Link 应用提示显卡驱动有已知问题。
-a. 定 exe 里逐帧计时的办法（如 Development Build 连 Profiler，或不提交的临时记录），构建 exe。验收：能得到每帧间隔与每步帧数。
-b. 基线：exe 戴头显，NoMask 与 StarLine 交替各 2 至 3 轮同一段。验收：分得开条件差与轮间差。
-c. 逐项减开销并重测：不用 Sub Camera 的遮罩关掉其渲染与警告，再看渲染分辨率与 Link 设置；仍不稳再比 72 与强制半帧，改半帧要复核条纹每帧漂移上限。验收：两条件每步帧数相同、无迟到帧，NoMask 的位置与帧号日志同基线。
-d. 按选定帧率定步率（12 整除 72 与 36，13 不整除），讨论箱子卡顿是否可接受。
+1. 回放与帧率。目标：72 Hz 下两条件达到 docs/frame-rate.md 的验收。不做：插值（f 之后找正式样本外的人在头显里对比再定）；改现有日志；Android 构建。
+b. 工具：FrameLog、Frame Timing Stats、telemetry 与 nvidia-smi 已在编辑器里验过，见 docs/frame-measure.md 与 docs/frame-editor-baseline.md。剩：启停 telemetry 写成 Tools 里的脚本；exe 里核对 FrameTimingManager 与眼缓冲，再比 FrameLog 开关，差别超过轮间差就去掉朝向与位置。
+d. exe 基线（下一步）：编辑器 GPU 有余量、丢帧来自主线程尖峰，编辑器筛查不做。用当前代码构建 exe，关编辑器与 OculusMirror，戴头显，NoMask 与 StarLine 交替各 3 轮，加一对 FrameLog 开关，每轮录 telemetry 与 nvidia-smi，流程见 docs/frame-measure.md；B 只能从头播约 315 秒，要短段先定是否加启动参数。另比镜像窗口开关与显示器改接 RTX 3060。验收：每个丢帧归到 GPU、CPU 或合成与 Link，解释编辑器与 exe 之差。
+e. 逐项减负，每项批准后做、按 d 重测、无效即退回：NoMask 与 StarLine 下关 Sub Camera 的 Camera 组件；去掉无人用的深度、不透明纹理与后处理；镜像窗口或显示器接法；后台程序、固定 Link 分辨率。仍不够再试降 Link 渲染分辨率（线要复看）与阴影。
+f. 实验电脑 Air Link 验收：两段录制、两条件各 2 次全达标；步率暂定每秒 12 步（头显里与 13 步差别不大）。
 2. 定提示：深度 0.8 m、星距 15°、星径 1° 为默认。用户按暂定回放在 72 Hz 下看对比工具，线基本定为长虚线：长 10°、周期 7.5°、每端渐隐 2.5°，比过的见 docs/line-look.md；不透明度暂定 0.7；StarLine 用线在格心的一种，参数为 StarLineCue.cs 的常数，改动时加版本号，从星心伸出（缩为 8°）的仍可在工具里比；再定中心圆外 5° 内线变淡是否保留；看什么见 docs/motion-cue-tool.md，依据见 docs/line-look.md，画面亮度与可见度见 docs/line-contrast.md，跟随转头可开 trailsByDifference 对比。再由正式样本外的人定线参数。验收：定值写进常数与文档。
 3. 实验前本机 exe 接头显核对两条件与时长，顺带确认键盘 A 与 WASD 不再转动或移动视角。
-未决：目标会议；单日两条件、每段约 5 分钟在次序效应下是否够，见 docs/experiment.md。
+未决：目标会议；单日两条件、每段约 5 分钟在次序效应下是否够，见 docs/experiment.md。ObserverLogs 里时间戳 155731 至 162058 的文件是 agent 测试产物，用户确认后可删。
 
 ## 未验证
 手柄实际按键；六页菜单与摇杆只在编辑器里用 eval 走过。Local Replay 中关掉键盘移动只在编辑器里用模拟按键验过。星场在头显中转头的流畅，联网模式下的表现。
