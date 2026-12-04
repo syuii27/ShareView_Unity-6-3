@@ -9,27 +9,27 @@ using UnityEngine.XR;
 
 // Variants compared by MotionCueDebug: A1 parallel white lines from fixed dots on an octagon, showing the relative turn
 // since the low-passed relative speed reached a threshold; B1 a latitude-longitude star sphere around the eye, fixed in
-// the room and turned by k times the operator's own motion all the time; C1 to C4 keep B1's stars in the room, each
+// the room and turned by k times the operator's own motion all the time; C1 and C2 keep B1's stars in the room, each
 // star or cell with a line of fixed length along the picture's flow there, its dashes drifting against the flow.
-// C1's lines run from the stars, the others are centred between them (TrailAnchor). C3 and C4 have longer lines and
-// dashes that move without stopping, kept whole outside the clear centre (LineLook).
+// C1's lines run from the stars, C2's are centred between them (TrailAnchor); C1's are shorter (LineLook).
 // Rules, parameters and reasons: docs/motion-cue-designs.md, layouts: docs/star-layout.md.
-public enum MotionCueVariant { A1, B1, C1, C2, C3, C4 }
+public enum MotionCueVariant { A1, B1, C1, C2 }
 
 // How one C variant's lines look and move, tunable in the Inspector while the tool runs. Angles are degrees of visual
-// angle.
+// angle. The defaults are the chosen look: long dashes that move without stopping, kept whole outside the clear centre
+// (docs/line-look.md).
 [System.Serializable]
 public class LineLook
 {
-    [Tooltip("Opacity at full speed; also the menu's page 5.")] public float opacity = 1f;
-    public float lengthDeg = 5f, widthDeg = 0.5f;
-    [Tooltip("From one dash to the next along the line.")] public float dashPeriodDeg = 2.5f;
+    [Tooltip("Opacity at full speed; also the menu's page 5.")] public float opacity = 0.7f;
+    public float lengthDeg = 10f, widthDeg = 0.5f;
+    [Tooltip("From one dash to the next along the line.")] public float dashPeriodDeg = 7.5f;
     [Tooltip("Each end fades in over this length. With length less this equal to the dash period, a line's total brightness stays even as dashes pass.")]
-    public float taperDeg = 1f;
+    public float taperDeg = 2.5f;
     [Tooltip("Dashes go by the smoothed speed held through repeated frames instead of this frame's turn, so they do not stop and start.")]
-    public bool steadyDrift;
+    public bool steadyDrift = true;
     [Tooltip("A line any part of which would enter the clear centre is not drawn, and none narrows near it: it fades in by opacity where the stars grow instead of being cut and shrunk.")]
-    public bool keepWhole;
+    public bool keepWhole = true;
 }
 
 // Where C's lines sit: on the stars, or at the centres of the latitude-longitude grid's cells, clear of the stars
@@ -47,11 +47,11 @@ public sealed class MotionCueDebug : MonoBehaviour
     // lineLooks are per variant; the rest is shared by the variants that use it. Angles are degrees of visual angle,
     // times are seconds.
     public int segmentStartStep = 780, segmentEndStep = 1170;   // recording 1, 60 to 90 s of replay at 13FPS
-    public float[] gain = { 0.6f, 0f, 1f, 1f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
+    public float[] gain = { 0.6f, 0f, 1f, 1f };   // k per variant, see MotionCueRule; B's 0 is stars alone
     public float thresholdDegPerSec = 8f;   // A1's lines, see MotionCueRule
     public float cutoffHz = 1f;   // the low-pass on the relative speed that A1 tests, see MotionCueRule
     // Per variant, an index into DepthMetres: A1 0.3 m, where the dropdown's dots are; the stars 0.8 m.
-    public int[] depthLevel = { 2, 7, 7, 7, 7, 7 };
+    public int[] depthLevel = { 2, 7, 7, 7 };
     public float centreDeg = 50f;   // diameter of the cue-free centre, see MotionCueView.Place
     // How far below the view axis the cue-free centre sits. The headset shows 44 degrees up and 55 down from the axis
     // (each eye's projection, read while worn), so the middle of what is seen is 5.5 degrees below it.
@@ -76,28 +76,24 @@ public sealed class MotionCueDebug : MonoBehaviour
     public float mostDashStep = 0.45f, thinnestLineDeg = 0.1f;
     // Show C's lines by how much faster the operator turns than the participant's head, see MotionCueView.PutTrails.
     public bool trailsByDifference;
-    // C1 to C4 in order. C1 and C2 as they were (C2 at half opacity, less conspicuous). C3 and C4 follow one rule from
-    // their length L: dash period 0.75 L and each end's fade 0.25 L, so length less one end's fade equals the period and
-    // a line's total brightness stays even as dashes pass. C4 is shorter, leaving clearer gaps where rows of lines
-    // close up (docs/line-look.md).
+    // C1 and C2 in order, both the chosen look. C1's lines are 8 degrees with period and fades in the same proportion:
+    // running from a star along its latitude ring, a 10 degree line ends 1.1 degrees from the next star's centre at 45
+    // degrees latitude, the edge of the view, and an 8 degree one 2.7 degrees.
     public LineLook[] lineLooks =
     {
+        new LineLook { lengthDeg = 8f, dashPeriodDeg = 6f, taperDeg = 2f },
         new LineLook(),
-        new LineLook { opacity = 0.5f },
-        new LineLook { opacity = 0.5f, lengthDeg = 10f, dashPeriodDeg = 7.5f, taperDeg = 2.5f, steadyDrift = true,
-            keepWhole = true },
-        new LineLook { opacity = 0.5f, lengthDeg = 8f, dashPeriodDeg = 6f, taperDeg = 2f, steadyDrift = true,
-            keepWhole = true },
     };
 
-    private const int PointAMaskIndex = 5;
-    private const float KeepProjectDotsOff = 1e6f, LabelSeconds = 2.5f, HintSeconds = 7f;
+    // The tool runs on the NoMask view, which the StarLine condition shares, and draws on its own plane.
+    private const int NoMaskIndex = 0;
+    private const float LabelSeconds = 2.5f, HintSeconds = 7f;
     private const float StickPushed = 0.7f, StickCentred = 0.3f;
     private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MotionCueVariant[] Variants = (MotionCueVariant[])System.Enum.GetValues(typeof(MotionCueVariant));
     private const string Degree = "°", Current = "<color=#FFD54A>", Hint = "<size=80%><color=#BBBBBB>";
     private static readonly string[] Titles = { "A1 turn lines", "B1 stars", "C1 trails from stars",
-        "C2 trails between stars", "C3 10° lines, 7.5° dashes", "C4 8° lines, 6° dashes" };
+        "C2 trails between stars" };
     private static readonly float[] DepthMetres = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.5f, 2f, 2.5f, 3f };
 
     private readonly MotionCueModel model = new MotionCueModel();
@@ -113,7 +109,7 @@ public sealed class MotionCueDebug : MonoBehaviour
     private bool active, entering, gripDown, aDown, bDown, triggerDown, stickAway, rotationValid;
     private int current, lastIndex, savedMask, tuning;   // tuning: 0 for none, else pages[tuning - 1]
     private Setting[][] pages;   // each page: the stick changes the first of its settings the variant uses
-    private float savedThreshold, labelUntil;
+    private float labelUntil;
     private Quaternion prevOp, prevPart, starAnchor = Quaternion.identity;
     private Canvas depthPlane;
 
@@ -359,9 +355,7 @@ public sealed class MotionCueDebug : MonoBehaviour
         tuning = 0;
         ApplyDepth();
         savedMask = mask.value;
-        savedThreshold = cam.pointAThresholdDegPerSec;
-        cam.pointAThresholdDegPerSec = KeepProjectDotsOff;
-        mask.value = PointAMaskIndex;
+        mask.value = NoMaskIndex;
         cam.PlaytheRecord();
         active = true;
         RestartSegment();
@@ -394,7 +388,6 @@ public sealed class MotionCueDebug : MonoBehaviour
         playField.SetValue(cam, false);
         trackedPose.Invoke(cam, new object[] { true });
         replayEnded.Invoke(cam, new object[] { false });
-        cam.pointAThresholdDegPerSec = savedThreshold;
         mask.value = savedMask;
     }
 
@@ -503,63 +496,6 @@ public sealed class MotionCueDebug : MonoBehaviour
         var canvas = plane.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
         return canvas;
-    }
-}
-
-// The operator's view changes once per replay step (12 to 15 a second), the participant's every rendered frame, so a
-// cue fed the steps as they come jumps when the operator turns and glides when the participant does. Each step is laid
-// out evenly over the frames up to the next one, timed by the steps' own arrivals, and what is left passes on to the
-// next. Nothing is predicted, so the cue never runs past the operator, and live data works the same.
-public sealed class OperatorPacer
-{
-    private const float IntervalWeight = 0.2f;
-    private Quaternion shown, received, pending;   // pending: the turn still to show, in the view's own frame
-    private float interval, sinceStep, rate;
-
-    // How far the latest step to arrive turned the operator's view, in degrees.
-    public float StepDeg { get; private set; }
-
-    public void Reset(Quaternion op)
-    {
-        shown = received = op;
-        pending = Quaternion.identity;
-        interval = sinceStep = rate = 0f;
-        StepDeg = 0f;
-    }
-
-    // The operator's view to use this frame; arrived: a step came in this frame and op is its view.
-    public Quaternion Advance(Quaternion op, bool arrived, float dt)
-    {
-        sinceStep += dt;
-        if (arrived)
-        {
-            interval = interval > 0f ? Mathf.Lerp(interval, sinceStep, IntervalWeight) : sinceStep;
-            sinceStep = 0f;
-            StepDeg = Degrees(Quaternion.Inverse(received) * op);
-            pending = Quaternion.Normalize(pending * Quaternion.Inverse(received) * op);
-            received = op;
-            rate = interval > 0f ? Degrees(pending) / interval : 0f;
-        }
-        // Until a second step gives an interval, the whole step goes at once.
-        Quaternion part = Limited(pending, interval > 0f ? rate * dt : float.PositiveInfinity);
-        shown = Quaternion.Normalize(shown * part);
-        pending = Quaternion.Normalize(Quaternion.Inverse(part) * pending);
-        return shown;
-    }
-
-    // At most maxDeg of turn, about its own axis. Quaternion.Angle, RotateTowards and Slerp take turns under about
-    // 0.16 degrees for none, and a frame's share of a step is often that small.
-    private static Quaternion Limited(Quaternion turn, float maxDeg)
-    {
-        float deg = Degrees(turn);
-        if (deg <= maxDeg) { return turn; }
-        Vector3 axis = new Vector3(turn.x, turn.y, turn.z) * (turn.w < 0f ? -1f : 1f);
-        return Quaternion.AngleAxis(maxDeg, axis.normalized);
-    }
-
-    private static float Degrees(Quaternion turn)
-    {
-        return 2f * Mathf.Atan2(new Vector3(turn.x, turn.y, turn.z).magnitude, Mathf.Abs(turn.w)) * Mathf.Rad2Deg;
     }
 }
 

@@ -87,27 +87,6 @@ public class VRHostCameraControl : NetworkBehaviour
     public float lineWidth = 20f;
     public float lineDisplayDuration = 0.9f;
 
-    // PointA and PointB (mask codes 13, 14) use only data the live system has at display time.
-    // Tunable in the Inspector; SessionMeta logs the values in use.
-    [Header("PointA: PointOnly dots judged per replay step")]
-    // The relative view change over one replay step must reach this speed (20 deg/s = 1.54 deg per
-    // step at 13FPS). Below about 13 deg/s the per-step angle falls under 1 deg, where PointOnly's
-    // 0.8a + 6/a dot step grows as the motion gets slower.
-    public float pointAThresholdDegPerSec = 20f;
-    [Header("PointB: ring lattice moving with the relative rotation")]
-    public float ringGain = 0.8f;              // dot speed / relative rotation speed
-    public float ringSmoothingSeconds = 0.04f; // EMA time constant of the dot velocity
-    public float ringSpacingDeg = 16f;
-    public float ringInnerDeg = 22f;
-    public float ringOuterDeg = 45f;
-    private const int PointAMask = 13, PointBMask = 14;
-    private bool pointAStateValid;
-    private Quaternion pointAPrevOp, pointAPrevPart;
-    private readonly List<Image> ringDots = new List<Image>();
-    private readonly List<Vector2> ringBaseDeg = new List<Vector2>();
-    private bool ringStateValid;
-    private Quaternion ringPrevOp, ringPrevPart;
-    private Vector2 ringVelocity, ringOffset;  // deg/s, deg
     // Send the action of main camera to all clients
     private List<Vector3> SyncBoxPositions = new List<Vector3>(30);
     [SyncVar]
@@ -166,10 +145,14 @@ public class VRHostCameraControl : NetworkBehaviour
     private bool hostUiInitialized = false;
     private bool localReplayInitialized = false;
 
-    // Dropdown index -> mask code. New options are appended, so logged indices keep their meaning.
-    // Codes 9-12 were removed cues and are not reused, so older logs stay unambiguous.
+    // Mask code 15: the star-and-line cue, drawn over the NoMask view while a local replay plays (LateUpdate).
+    private const int StarLineMask = 15;
+    private StarLineCue starLine;
+
+    // Dropdown index -> mask code; the mask dropdown's options are written from this table (SetMaskOptions).
+    // Codes 9-14 were removed cues (13 and 14 PointA and PointB) and are not reused, so older logs stay unambiguous.
     // Legacy codes 1-4 stay in ApplyMaskLocal but are unreachable from the dropdown.
-    private readonly int[] dropdownToMaskCode = new int[] { 0, 6, 8, 7, 5, PointAMask, PointBMask };
+    private readonly int[] dropdownToMaskCode = new int[] { 0, 6, 8, 7, 5, StarLineMask };
 
     // From the recorded position to the Sub Camera's position in the duplicate room.
     private static readonly Vector3 SubCameraRoomOffset = new Vector3(6.5f, 0f, 42f);
@@ -291,6 +274,7 @@ public class VRHostCameraControl : NetworkBehaviour
         dropdownfps = fpsSelect.GetComponent<TMP_Dropdown>();
         // Initiate the maskdropdown
         mask = maskSelect.GetComponent<TMP_Dropdown>();
+        SetMaskOptions();
         // Initiate the recorddropdown
         record = recordSelect.GetComponent<TMP_Dropdown>();
 
@@ -322,6 +306,15 @@ public class VRHostCameraControl : NetworkBehaviour
         hostUiInitialized = true;
     }
 
+    // The mask dropdown lists dropdownToMaskCode by name, whatever the scene's own option list holds.
+    private void SetMaskOptions()
+    {
+        var names = new List<string>(dropdownToMaskCode.Length);
+        foreach (int code in dropdownToMaskCode) { names.Add(MaskCodeToName(code)); }
+        mask.ClearOptions();
+        mask.AddOptions(names);
+    }
+
     private int DropdownIndexToMaskCode(int idx)
     {
         if (idx < 0 || idx >= dropdownToMaskCode.Length) { return 0; }
@@ -329,7 +322,7 @@ public class VRHostCameraControl : NetworkBehaviour
     }
 
     // Masks that place the Sub Camera at the operator position (its rotation follows the participant).
-    private static bool UsesSubCamera(int code) { return code == 8 || code == 7 || code == 5 || code == PointAMask || code == PointBMask; }
+    private static bool UsesSubCamera(int code) { return code == 8 || code == 7 || code == 5; }
 
     private void InitClientLikePlayback()
     {
@@ -432,6 +425,7 @@ public class VRHostCameraControl : NetworkBehaviour
         localReplayMode = false;
         play = false;
         index = 0;
+        HideStarLine();
         SetMainCameraTrackedPose(true);
         // This path skips OnLocalReplayEnded.
         SetStickLocomotionLocked(false);
@@ -711,8 +705,6 @@ public class VRHostCameraControl : NetworkBehaviour
                     //lines.ForEach(img => Destroy(img.gameObject));
                     //lines.Clear();
                 }
-                // PointA is judged once per replay step, after the reset above.
-                if (masktype == PointAMask) { UpdatePointA(); }
                 Countfps();       
             }
             if(Time.time >= nextCenterTime){
@@ -730,8 +722,6 @@ public class VRHostCameraControl : NetworkBehaviour
                     ChangetheDotPosition();
                 }
             }
-            // The PointB ring moves every rendered frame (no 1/60 s call gate).
-            if (masktype == PointBMask) { UpdateRing(Time.deltaTime); }
         }          
     }
     public void SavePaPosData(List<Vector3> data, string path)
@@ -775,8 +765,7 @@ public class VRHostCameraControl : NetworkBehaviour
         public string maskDropdownLabel;
         public int maskCode;
         public string maskName;
-        public PointALog pointA;        // PointA settings; null for other masks
-        public PointBLog pointB;        // PointB settings; null for other masks
+        public StarLineLog starLine;    // StarLine rule and values; null for other masks
 
         public string appVersion;
         public string unityVersion;
@@ -784,17 +773,22 @@ public class VRHostCameraControl : NetworkBehaviour
         public string deviceModel;
     }
 
+    // StarLineCue's constants as they were built into this run.
     [Serializable]
-    private class PointALog
+    private class StarLineLog
     {
-        public float thresholdDegPerSec;
-        public float thresholdDegPerStep;   // the angle each replay step is compared with
-    }
-
-    [Serializable]
-    private class PointBLog
-    {
-        public float gain, smoothingSeconds, spacingDeg, innerDeg, outerDeg;
+        public string rule = StarLineCue.RuleName;
+        public int ruleVersion = StarLineCue.RuleVersion;
+        public float depthMetres = StarLineCue.DepthMetres;
+        public float starSpacingDeg = StarLineCue.StarSpacingDeg, starDeg = StarLineCue.StarDeg;
+        public float centreDeg = StarLineCue.CentreDeg, centreDownDeg = StarLineCue.CentreDownDeg;
+        public float starFadeDeg = StarLineCue.StarFadeDeg, starOuterDeg = StarLineCue.StarOuterDeg;
+        public float lineLengthDeg = StarLineCue.LineLengthDeg, dashPeriodDeg = StarLineCue.DashPeriodDeg;
+        public float taperDeg = StarLineCue.TaperDeg, lineWidthDeg = StarLineCue.LineWidthDeg;
+        public float opacity = StarLineCue.Opacity, gain = StarLineCue.Gain;
+        public float showFromDegPerSec = StarLineCue.ShowFromDegPerSec, showFullDegPerSec = StarLineCue.ShowFullDegPerSec;
+        public float showSmoothing = StarLineCue.ShowSmoothing, flowSmoothing = StarLineCue.FlowSmoothing;
+        public float stillHold = StarLineCue.StillHold, mostDashStep = StarLineCue.MostDashStep;
     }
 
     // Mask code -> name logged in SessionMeta.
@@ -811,8 +805,7 @@ public class VRHostCameraControl : NetworkBehaviour
             case 6: return "SimpleMask";
             case 7: return "PointOnly";
             case 8: return "FovOnly";
-            case PointAMask: return "PointA";
-            case PointBMask: return "PointB";
+            case StarLineMask: return "StarLine";
             default: return "Unknown(" + code + ")";
         }
     }
@@ -869,12 +862,7 @@ public class VRHostCameraControl : NetworkBehaviour
                 maskDropdownLabel = DropdownLabel(mask),
                 maskCode = masktype,
                 maskName = MaskCodeToName(masktype),
-                pointA = masktype == PointAMask ? new PointALog {
-                    thresholdDegPerSec = pointAThresholdDegPerSec,
-                    thresholdDegPerStep = pointAThresholdDegPerSec * frameRateInterval } : null,
-                pointB = masktype == PointBMask ? new PointBLog {
-                    gain = ringGain, smoothingSeconds = ringSmoothingSeconds,
-                    spacingDeg = ringSpacingDeg, innerDeg = ringInnerDeg, outerDeg = ringOuterDeg } : null,
+                starLine = masktype == StarLineMask ? new StarLineLog() : null,
 
                 appVersion = Application.version,
                 unityVersion = Application.unityVersion,
@@ -1127,68 +1115,12 @@ public class VRHostCameraControl : NetworkBehaviour
         lines.Remove(lineRenderer);
         Destroy(lineRenderer.gameObject);
     }
-    // ----- PointA (mask code 13) -----
 
-    // PointOnly's eight dots, step formula and 1.5 s reset (ChangetheDotPosition), but judged over one
-    // replay step against an angular speed, so the operator's and the participant's rotation count
-    // alike at any render rate.
-    private void UpdatePointA()
-    {
-        if (subcamera == null) { return; }
-        Quaternion op = TempRotation, part = subcamera.transform.rotation;
-        if (!pointAStateValid) { pointAPrevOp = op; pointAPrevPart = part; pointAStateValid = true; return; }
-        float angle;
-        float direction = RelativeStepDirection(pointAPrevOp, op, pointAPrevPart, part, out angle);
-        pointAPrevOp = op;
-        pointAPrevPart = part;
-        if (angle <= 0f || angle < pointAThresholdDegPerSec * frameRateInterval) { return; }
-        Vector3 plus = CalculateEndPointToPlus(direction, angle * 0.8f + 6 / angle);
-        for (int i = 0; i < sizeOfPoints; i++)
-        {
-            ends[i] = new Vector3(starts[i].x + plus.x, starts[i].y + plus.y, starts[i].z);
-        }
-        DrawDotInMask();
-        for (int i = 0; i < sizeOfPoints; i++)
-        {
-            starts[i] = ends[i];
-        }
-    }
-
-    // Canvas direction (deg, 0 = right, 90 = up) and size (deg) of the relative view change,
-    // combined exactly as in ChangetheDotPosition.
-    public static float RelativeStepDirection(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part, out float angleDeg)
-    {
-        Quaternion partDelta = Quaternion.Inverse(prevPart) * part;
-        Quaternion opDelta = Quaternion.Inverse(prevOp) * op;
-        angleDeg = Vector3.Angle(partDelta * Vector3.forward, opDelta * Vector3.forward);
-        Vector3 f = Quaternion.Inverse(partDelta) * opDelta * Vector3.forward;
-        f.z = 0;
-        f.Normalize();
-        return Mathf.Atan2(f.y, f.x) * Mathf.Rad2Deg;
-    }
-
-    // Removes the PointOnly / PointA / FullMask dots.
+    // Removes the PointOnly / FullMask dots.
     private void ClearPointDots()
     {
         lines.ForEach(img => Destroy(img.gameObject));
         lines.Clear();
-    }
-
-    // ----- PointB (mask code 14) -----
-
-    // Per-frame relative view-direction change in degrees (x right, y up): the displayed operator
-    // rotation change against the participant's head rotation change, combined as in ChangetheDotPosition.
-    public static Vector2 RelativeViewDeltaDeg(Quaternion prevOp, Quaternion op, Quaternion prevPart, Quaternion part)
-    {
-        Quaternion rel = Quaternion.Inverse(Quaternion.Inverse(prevPart) * part) * (Quaternion.Inverse(prevOp) * op);
-        Vector3 f = rel * Vector3.forward;
-        return new Vector2(Mathf.Atan2(f.x, f.z), Mathf.Atan2(f.y, f.z)) * Mathf.Rad2Deg;
-    }
-
-    // Exponential smoothing step with time constant tau in seconds; tau <= 0 means no smoothing.
-    public static Vector2 SmoothToward(Vector2 current, Vector2 target, float dt, float tau)
-    {
-        return tau > 0f ? current + (target - current) * (1f - Mathf.Exp(-dt / tau)) : target;
     }
 
     // Canvas units of Image_Mask1 per unit of tan(angle), so dots sit at true visual angles.
@@ -1199,86 +1131,6 @@ public class VRHostCameraControl : NetworkBehaviour
         float d = Vector3.Dot(plane.position - cam.position, cam.forward);
         float unit = plane.lossyScale.x;
         return (d > 0f && unit > 0f) ? d / unit : 0f;
-    }
-
-    // Hexagonal lattice reaching one period past the ring, so the shifted lattice always covers it.
-    // Rebuilt on every show, so Inspector changes apply from the next playback.
-    private void BuildRing()
-    {
-        foreach (var img in ringDots) { if (img != null) { Destroy(img.gameObject); } }
-        ringDots.Clear();
-        ringBaseDeg.Clear();
-        if (Image_Mask1 == null || DotImagePrefab == null) { return; }
-        float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
-        float reach = ringOuterDeg + s + 2f * rowH;
-        int nx = Mathf.CeilToInt(reach / s) + 1, ny = Mathf.CeilToInt(reach / rowH) + 1;
-        for (int j = -ny; j <= ny; j++)
-        {
-            for (int i = -nx; i <= nx; i++)
-            {
-                var p = new Vector2(i * s + ((j & 1) != 0 ? 0.5f * s : 0f), j * rowH);
-                if (p.magnitude <= reach) { ringBaseDeg.Add(p); }
-            }
-        }
-        for (int i = 0; i < ringBaseDeg.Count; i++)
-        {
-            Image dot = Instantiate(DotImagePrefab);
-            dot.transform.SetParent(Image_Mask1.transform, false);
-            dot.rectTransform.sizeDelta = new Vector2(10f, 10f);   // same size as the PointOnly dots
-            dot.enabled = false;
-            ringDots.Add(dot);
-        }
-    }
-
-    private void ShowRing()
-    {
-        BuildRing();
-        ringStateValid = false;
-        ringVelocity = Vector2.zero;
-        ringOffset = Vector2.zero;
-        LayoutRing();
-    }
-
-    private void HideRing()
-    {
-        foreach (var img in ringDots) { if (img != null) { img.enabled = false; } }
-    }
-
-    private void UpdateRing(float dt)
-    {
-        if (dt <= 0f || subcamera == null || ringDots.Count == 0) { return; }
-        Quaternion op = TempRotation, part = subcamera.transform.rotation;
-        if (!ringStateValid) { ringPrevOp = op; ringPrevPart = part; ringStateValid = true; }
-        Vector2 relVel = RelativeViewDeltaDeg(ringPrevOp, op, ringPrevPart, part) / dt;
-        ringPrevOp = op;
-        ringPrevPart = part;
-        ringVelocity = SmoothToward(ringVelocity, relVel * ringGain, dt, ringSmoothingSeconds);
-        float s = Mathf.Max(ringSpacingDeg, 1f);
-        ringOffset += ringVelocity * dt;
-        ringOffset = new Vector2(Mathf.Repeat(ringOffset.x, s), Mathf.Repeat(ringOffset.y, 2f * s * 0.8660254f));
-        LayoutRing();
-    }
-
-    // Dots inside the ring are shown and the rest hidden; their opacity never changes.
-    private void LayoutRing()
-    {
-        float k = CueUnitsPerTan();
-        if (k <= 0f || ringDots.Count != ringBaseDeg.Count) { return; }
-        float s = Mathf.Max(ringSpacingDeg, 1f), rowH = s * 0.8660254f;
-        Vector2 shift = new Vector2(Mathf.Repeat(ringOffset.x + 0.5f * s, s) - 0.5f * s,
-                                    Mathf.Repeat(ringOffset.y + rowH, 2f * rowH) - rowH);
-        for (int i = 0; i < ringDots.Count; i++)
-        {
-            Image img = ringDots[i];
-            if (img == null) { continue; }
-            Vector2 a = ringBaseDeg[i] + shift;
-            float r = a.magnitude;
-            img.enabled = r >= ringInnerDeg && r <= ringOuterDeg;
-            if (img.enabled)
-            {
-                img.rectTransform.localPosition = new Vector3(Mathf.Tan(a.x * Mathf.Deg2Rad) * k, Mathf.Tan(a.y * Mathf.Deg2Rad) * k, -2f);
-            }
-        }
     }
 
     void DropdownValueChanged(TMP_Dropdown change)
@@ -1389,7 +1241,32 @@ public class VRHostCameraControl : NetworkBehaviour
         // Black out the view the moment the record ends, while the observer is asked to remove the HMD.
         if (showCompletedMessage && endBlackMask != null) { endBlackMask.SetActive(true); }
         // Keep every dot off the black end screen; PlaytheRecord shows the cue again.
-        if (showCompletedMessage) { HideRing(); ClearPointDots(); }
+        if (showCompletedMessage) { ClearPointDots(); }
+        HideStarLine();
+    }
+
+    // Created on the first StarLine playback, on a plane of its own in front of the main camera.
+    private StarLineCue StarLine()
+    {
+        if (starLine == null && ResolveMainCamera() && Image_Mask1 != null && DotImagePrefab != null)
+        {
+            starLine = new StarLineCue(maincamera.transform, Image_Mask1.transform, DotImagePrefab);
+        }
+        return starLine;
+    }
+
+    private void HideStarLine()
+    {
+        if (starLine != null) { starLine.Hide(); }
+    }
+
+    // The star-and-line cue follows the step Update has just taken and the head as it is this frame.
+    void LateUpdate()
+    {
+        if (localReplayMode && play && masktype == StarLineMask && starLine != null)
+        {
+            starLine.Frame(index, TempRotation, subcamera.transform.rotation, Time.deltaTime, CueUnitsPerTan());
+        }
     }
 
     // Play the record
@@ -1436,9 +1313,8 @@ public class VRHostCameraControl : NetworkBehaviour
             EnsureReplayTargetsActive();
             // Playback owns the maincamera transform; let JSON drive it without HMD fighting it.
             SetMainCameraTrackedPose(false);
-            // Start PointA / PointB with no motion history (PointB also from its base layout).
-            if (masktype == PointAMask) { pointAStateValid = false; }
-            if (masktype == PointBMask) { ShowRing(); }
+            // The stars take the head's heading now; nothing carries over from an earlier replay.
+            if (masktype == StarLineMask && StarLine() != null) { starLine.Begin(index, subcamera.transform.rotation); }
         }
         else
         {
@@ -1510,13 +1386,15 @@ public class VRHostCameraControl : NetworkBehaviour
         // Reset maincamera bg to the captured default; case 6 overrides to black so SimpleMask's
         // periphery beyond Image_Mask1's quad shows black instead of the default blue clear color.
         if (mainCameraBgCaptured) { SetMainCameraBgColor(mainCameraDefaultBgColor); }
-        // The PointB ring stays hidden unless PointB is selected (shown below).
-        if (type != PointBMask) { HideRing(); }
+        // The star-and-line cue shows only while a replay plays (PlaytheRecord, LateUpdate).
+        HideStarLine();
 
         // Cases follow the dropdown order (see dropdownToMaskCode). Legacy cases at the bottom are unreachable.
         switch(type){
             // Dropdown index 0 — NoMask: no overlay, no FOV change.
+            // Dropdown index 5 — StarLine: the same view, with its cue drawn during playback.
             case 0:
+            case StarLineMask:
                 panel.GetComponent<Volume>().enabled = false;
                 panel.GetComponent<UnityEngine.UI.Image>().enabled = false;
                 SetCameraToLimitFov(false);
@@ -1548,10 +1426,7 @@ public class VRHostCameraControl : NetworkBehaviour
                 SetImageMask1State(true, originalImageMask1Material);
                 break;
             // Dropdown index 3 — PointOnly: same dot system as FullMask, but no center ellipse and no FOV shrink.
-            // Dropdown indices 5, 6 — PointA, PointB: same camera and mask setup as PointOnly.
             case 7:
-            case PointAMask:
-            case PointBMask:
                 panel.GetComponent<Volume>().enabled = false;
                 panel.GetComponent<UnityEngine.UI.Image>().enabled = false;
                 SetCameraToLimitFov(false);
@@ -1564,8 +1439,6 @@ public class VRHostCameraControl : NetworkBehaviour
                 SetImageMask1State(false, originalImageMask1Material);
                 // Start from a clean canvas: no dots left over from another mask.
                 ClearPointDots();
-                if (type == PointAMask) { pointAStateValid = false; }
-                if (type == PointBMask) { ShowRing(); }
                 break;
             // Dropdown index 4 — FullMask: original mask 5 (LimitFov3) — central ellipse + dots + FOV shrink.
             case 5:

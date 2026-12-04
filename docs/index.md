@@ -8,7 +8,7 @@
 
 - 参考 docs/architecture.md：目录、脚本、运行模式、场景对象与数据路径。改脚本、场景、网络或数据格式前读。
 - 参考 docs/unity-cli.md：用 Unity CLI 操作编辑器，用 eval 驱动回放。验证改动或换机时读。
-- 参考 docs/motion-cue-designs.md：下拉框的点与对比工具各变体的规则。改点、星、线或 MotionCueDebug 前读。
+- 参考 docs/motion-cue-designs.md：下拉框的提示与对比工具各变体的规则。改点、星、线、StarLineCue 或 MotionCueDebug 前读。
 - 参考 docs/motion-cue-tool.md：对比工具的用法、菜单与它的全部默认值，头显里的观察要点。用工具、查工具的默认值或改 MotionCueDebug 前读。
 - 参考 docs/experiment.md：下次实验的条件、录制与指标。讨论或准备实验前读。
 - 参考 docs/known-issues.md：发现了但没处理的问题。碰到异常或改相关代码前读，发现新问题时写进去。
@@ -18,4 +18,6 @@
 - 依据 docs/line-look.md：线的外观与动法的离线实测与文献。改线的颜色、条纹、淡入淡出或动法前读。
 - 依据 docs/star-layout.md：星的颗数、跳动与排列、星数、空白区的文献。选或改星点前读。
 - 依据 docs/cue-depth.md：点与星的深度的影响、证据与推断。讨论或改深度前读。
+- 报告 docs/line-contrast.md：录制 1、2 里线背后的画面亮度与白线在各不透明度下的可见度。定线的不透明度前读。
+- 报告 docs/replay-timing.md：编辑器戴头显时两条件的帧时与录制里箱子的更新间隔。做固定帧率或讨论回放卡顿前读。
 - 报告 docs/observer-logs.md：已跑 12 人的观察者日志汇总与本机帧率对照。引用这些数字或改日志前读。
