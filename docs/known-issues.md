@@ -17,3 +17,5 @@ README 写 All rights reserved，根目录 LICENSE 是 Mirror 的 MIT 许可，�
 修时钟前的日志缺 actualRenderFps，部分缺 actualAverageFps。
 OculusMirror.exe 长开时各占约 30 GB 提交内存，曾使编辑器内存不足崩溃。
 MotionCueDebug.cs 里段落默认值的注释仍写 13FPS，回放默认已是 12FPS。
+SessionMeta 的 endTimeUtc 与 durationSeconds 在写完 PaPos、PaRot、PaFrameIndex 后才取，含保存时间，完整一段约多 0.33 秒。
+每段回放最后一步保存日志时画面停约 0.5 秒（exe 完整一段，同一 app 帧连续 36 个合成帧）。

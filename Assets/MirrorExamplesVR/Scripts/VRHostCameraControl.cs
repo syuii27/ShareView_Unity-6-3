@@ -62,6 +62,8 @@ public class VRHostCameraControl : NetworkBehaviour
     int count;
     // The time to play next frame on all clients
     private float nextFrameTime = 0.0f;
+    // Half a refresh period while a local replay's steps lock to whole frames (StepLockSlack), else 0.
+    private float stepLockSlack = 0f;
     private float nextCenterTime = 0.0f;
     private float nextDotTime = 0.0f;
     private float nextsecond = 0.0f;
@@ -679,7 +681,13 @@ public class VRHostCameraControl : NetworkBehaviour
                 // Accumulate the deadline instead of re-anchoring to Time.time each step: this keeps
                 // the sub-frame remainder (e.g. 66.7ms target vs 27ms render frames) so the average
                 // step rate converges to the target fps instead of rounding up to whole render frames.
-                nextFrameTime += frameRateInterval;
+                // Except in local replay when a step spans whole frames (stepLockSlack): there the accumulated
+                // deadline sits on frame starts and float rounding drifts it across them, so frame-time jitter
+                // turns some steps into 5 and 7 frames. Re-anchoring to this frame, half a frame early, keeps
+                // every step to the same whole frames; a dropped frame is then not caught up.
+                nextFrameTime = localReplayMode && stepLockSlack > 0f
+                    ? Time.time + frameRateInterval - stepLockSlack
+                    : nextFrameTime + frameRateInterval;
 
                 // Initiate the start point
                 if(nextsecond <= nextFrameTime - 1.5f){
@@ -1295,6 +1303,7 @@ public class VRHostCameraControl : NetworkBehaviour
             // Anchor the accumulating replay-step clock to "now" so the first steps don't burst
             // (catch-up) from a stale nextFrameTime; record render-frame baseline for avg render fps.
             nextFrameTime = Time.time;
+            stepLockSlack = StepLockSlack();
             replayStartFrameCount = Time.frameCount;
             // Start each replay with empty capture buffers so each saved observer log = exactly
             // one full replay, even if a prior replay early-bailed (e.g. invalid box frame) without resetting.
@@ -1372,6 +1381,18 @@ public class VRHostCameraControl : NetworkBehaviour
     private int ReplayFrameStep()
     {
         return Mathf.Max(1, Mathf.RoundToInt(15.0f * frameRateInterval));
+    }
+
+    // Half a refresh period when the replay runs at 12 steps a second and the headset's refresh rate gives each step
+    // a whole number of frames (72 Hz: 6); 0 otherwise, which keeps the accumulating step deadline. Only 12 steps a
+    // second is locked so that the other rates play as before.
+    private float StepLockSlack()
+    {
+        const float lockedStepsPerSecond = 12f;
+        float refresh = FrameLog.RefreshRate();
+        if (refresh <= 0f || Mathf.Abs(frameRateInterval * lockedStepsPerSecond - 1f) > 1e-4f) { return 0f; }
+        float frames = refresh * frameRateInterval;
+        return Mathf.Abs(frames - Mathf.Round(frames)) < 0.01f ? 0.5f / refresh : 0f;
     }
 
     private bool HasCompleteBoxFrame(List<Vector3> positions, List<Quaternion> rotations)

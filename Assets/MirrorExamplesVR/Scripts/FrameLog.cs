@@ -218,7 +218,8 @@ public sealed class FrameLog
         }
     }
 
-    private static float RefreshRate()
+    // The running XR display's refresh rate in Hz, 0 without one.
+    public static float RefreshRate()
     {
         var displays = new List<XRDisplaySubsystem>();
         SubsystemManager.GetSubsystems(displays);

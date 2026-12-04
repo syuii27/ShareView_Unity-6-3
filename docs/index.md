@@ -23,5 +23,7 @@
 - 依据 docs/frame-rate-evidence.md：掉帧时的显示、刷新率与步率、实验保证帧时的做法、回放插值的证据。定刷新率、步率或是否插值前读。
 - 报告 docs/line-contrast.md：录制 1、2 里线背后的画面亮度与白线在各不透明度下的可见度。定线的不透明度前读。
 - 报告 docs/frame-editor-baseline.md：编辑器戴头显 NoMask 回放的运行时丢帧、GPU 与主线程时间，FrameLog 开关各两轮。比较帧率改动前读。
+- 报告 docs/frame-exe-baseline.md：exe 戴头显两条件完整段的丢帧、GPU 时间与归因，编辑器与 exe 之差。比较帧率改动或减负前读。
+- 报告 docs/frame-exe-rs1.md：renderScale 改为 1 后 exe 两条件完整段的丢帧、GPU 时间与每步帧数，原步进时钟与 12 步锁帧对比。比较帧率改动或改步进时钟前读。
 - 报告 docs/replay-timing.md：编辑器戴头显时两条件的帧时与录制里箱子的更新间隔。做固定帧率或讨论回放卡顿前读。
 - 报告 docs/observer-logs.md：已跑 12 人的观察者日志汇总与本机帧率对照。引用这些数字或改日志前读。
