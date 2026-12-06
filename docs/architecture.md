@@ -14,7 +14,7 @@ VRPlayerRig.cs 读键盘，WASD 与方向键转动、移动 XR Origin，Local Re
 ## 运行模式
 Local Replay 不启动 Mirror，isServer、isClient 都为 false。进入与播放见 README，手柄键直接读设备。未播放时再按 A 回第 0 帧，播放中无效。点记录下拉框的选项也会播放（读场景推断）。
 播放时隐藏手柄、关掉摇杆转向与移动，播完恢复；未播放时摇杆照常，偏差按 A 清除。播放中再按 B 从头开始，已采样的不写日志，手柄这次 Play 不再恢复。
-实验只用 Local Replay，暂定 12FPS，用 Windows exe 经 Air Link 串流；头显算力不足，不用 Android 构建。帧率下拉框依次为 3、5、15、25、35、13、12FPS，默认索引 6。
+实验只用 Local Replay，12FPS，用 Windows exe 经 Air Link 串流；头显算力不足，不用 Android 构建。帧率下拉框依次为 3、5、15、25、35、13、12FPS，默认索引 6。
 遮罩下拉框依次为 NoMask、SimpleMask、FovOnly、PointOnly、FullMask、StarLine，masktype 为 0、6、8、7、5、15，写进日志不能改，选项由代码写；1 至 4 是不可达的旧分支，9 至 14 不复用。
 
 ## 场景

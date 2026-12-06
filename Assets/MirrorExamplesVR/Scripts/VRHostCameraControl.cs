@@ -76,6 +76,12 @@ public class VRHostCameraControl : NetworkBehaviour
     // Check the condition of the record selected
     private bool play = false;
     public bool IsReplayPlaying => play;
+    // The last step of a local replay blacks out the view and leaves its log save here until pendingObserverLogFrame,
+    // two frames on, when the render thread has submitted the black frame: the blocking save then freezes black
+    // instead of the scene. FlushObserverLog runs it.
+    private Action pendingObserverLog;
+    private int pendingObserverLogFrame;
+    private const int ObserverLogDelayFrames = 2;
     private static int sizeOfPoints = 8;
     private List<Vector3> starts = new List<Vector3>(sizeOfPoints);
     private List<Vector3> ends = new List<Vector3>(sizeOfPoints);
@@ -244,6 +250,7 @@ public class VRHostCameraControl : NetworkBehaviour
 
     void OnDestroy()
     {
+        FlushObserverLog();
         if (originalImageMask1Material != null) { Destroy(originalImageMask1Material); }
         if (whiteCircleRuntimeMaterial != null) { Destroy(whiteCircleRuntimeMaterial); }
     }
@@ -477,6 +484,7 @@ public class VRHostCameraControl : NetworkBehaviour
 
     void Update()
     {
+        if (pendingObserverLog != null && Time.frameCount >= pendingObserverLogFrame) { FlushObserverLog(); }
         if (isServer)
         {
 
@@ -621,7 +629,13 @@ public class VRHostCameraControl : NetworkBehaviour
                         }
                         else
                         {
-                            SaveObserverLog(participantspos, participantsrot, participantsframe, recordtype);
+                            // Saved after OnLocalReplayEnded below has blacked out the view (pendingObserverLog).
+                            var positions = participantspos;
+                            var rotations = participantsrot;
+                            var frames = participantsframe;
+                            int recordIndex = recordtype;
+                            pendingObserverLog = () => SaveObserverLog(positions, rotations, frames, recordIndex);
+                            pendingObserverLogFrame = Time.frameCount + ObserverLogDelayFrames;
                         }
                         participantspos = new List<Vector3>();
                         participantsrot = new List<Quaternion>();
@@ -824,6 +838,14 @@ public class VRHostCameraControl : NetworkBehaviour
     {
         if (dd == null || dd.options == null || dd.value < 0 || dd.value >= dd.options.Count) { return null; }
         return dd.options[dd.value].text;
+    }
+
+    // Saves the finished replay's logs now if they still wait, before anything of a new replay replaces their state.
+    private void FlushObserverLog()
+    {
+        Action save = pendingObserverLog;
+        pendingObserverLog = null;
+        save?.Invoke();
     }
 
     // PaPos and PaRot keep the format of the networked files and the recordings (Newtonsoft default).
@@ -1285,6 +1307,7 @@ public class VRHostCameraControl : NetworkBehaviour
     public void PlaytheRecord(){
         if (localReplayMode)
         {
+            FlushObserverLog();
             if (record == null || actionrecord == null || !actionrecord.HasReplayData)
             {
                 Debug.LogWarning("LocalReplay: no replay data loaded.");
@@ -1416,6 +1439,7 @@ public class VRHostCameraControl : NetworkBehaviour
         if (mainCameraBgCaptured) { SetMainCameraBgColor(mainCameraDefaultBgColor); }
         // The star-and-line cue shows only while a replay plays (PlaytheRecord, LateUpdate).
         HideStarLine();
+        SetSubCameraRendering(UsesSubCamera(type) || type == 3);
 
         // Cases follow the dropdown order (see dropdownToMaskCode). Legacy cases at the bottom are unreachable.
         switch(type){
@@ -1515,6 +1539,16 @@ public class VRHostCameraControl : NetworkBehaviour
             default:
                 break;
         }
+    }
+
+    // The Sub Camera renders the duplicate room into Render_tex every frame (shadows, post-processing). Only the masks
+    // that place it keep it rendering: FovOnly and FullMask show it, legacy 3 through Image_Mask. Its transform, set by
+    // its TrackedPoseDriver and Update, still feeds PaRot, the cues and FrameLog under every mask, so only the Camera
+    // component is switched.
+    private void SetSubCameraRendering(bool render)
+    {
+        var cam = subcamera != null ? subcamera.GetComponent<Camera>() : null;
+        if (cam != null) { cam.enabled = render; }
     }
 
     private void SetImageMask1State(bool rawEnabled, Material material)

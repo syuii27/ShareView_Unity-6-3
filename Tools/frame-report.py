@@ -5,10 +5,11 @@ Usage:
                                [--nvsmi <csv> ...] [--last-steps N]
 
 Every SessionMeta in --logs whose replay lies inside a capture is one round. Rules are in docs/frame-measure.md:
-a drop is a compositor frame that shows the same app frame as the one before it. The replay window starts at the
-SessionMeta start, moved onto the QueryPerformanceCounter clock by the offset that FrameLog's first qpcSec gives, and
-ends at the last step, (sampleCount - 1) step intervals later; endTimeUtc is taken after the logs are written, so it
-is not used. Needs at least one replay with FrameLog in the same boot as the captures. Standard library only.
+a drop is a compositor frame that shows the same app frame as the one before it. With FrameLog the replay window runs
+from its first row to the first showing of its last row's frame, the one before the black last step. Without it the
+window starts at the SessionMeta start, moved onto the QueryPerformanceCounter clock by the mean offset that the other
+replays' first qpcSec give, and ends at the last step, (sampleCount - 1) step intervals later. endTimeUtc is taken
+after the logs are written, so it is not used. Needs at least one replay with FrameLog in the same boot as the captures. Standard library only.
 """
 import argparse
 import bisect
@@ -114,6 +115,22 @@ def classify(c, i, j, base, period, first, rows_of):
     return "cpu-other"
 
 
+def frame_offset(c, rows):
+    """FrameLog's frame number less the runtime's app frame index, a constant: the app frame of a row is the first
+    whose rendering begins after that row's LateUpdate."""
+    first = {}
+    for i in range(len(c)):
+        first.setdefault(c[i]["ai"], i)
+    apps = sorted((c[first[a]] for a in first), key=lambda x: x["begin"])
+    begins = [a["begin"] for a in apps]
+    shift = Counter()
+    for r in rows:
+        k = bisect.bisect_left(begins, r["qpcSec"])
+        if k < len(apps):
+            shift[int(r["frame"]) - apps[k]["ai"]] += 1
+    return shift.most_common(1)[0][0]
+
+
 def window_stats(c, w0, w1, period, rows):
     """Drops and their causes for compositor frames whose vsync lies in [w0, w1]."""
     idx = [i for i in range(1, len(c)) if w0 <= c[i]["vs"] <= w1]
@@ -129,16 +146,7 @@ def window_stats(c, w0, w1, period, rows):
 
     rows_of = lambda ai: None
     if rows:
-        # FrameLog's frame number and the runtime's app frame index differ by a constant; the app frame of a row
-        # is the first whose rendering begins after that row's LateUpdate.
-        apps = sorted((c[first[a]] for a in first), key=lambda x: x["begin"])
-        begins = [a["begin"] for a in apps]
-        shift = Counter()
-        for r in rows:
-            k = bisect.bisect_left(begins, r["qpcSec"])
-            if k < len(apps):
-                shift[int(r["frame"]) - apps[k]["ai"]] += 1
-        offset = shift.most_common(1)[0][0]
+        offset = frame_offset(c, rows)
         by_frame = {int(r["frame"]): r for r in rows}
         rows_of = lambda ai: ([r for r in (by_frame.get(ai + offset), by_frame.get(ai + offset - 1)) if r]
                               if ai + offset in by_frame else None)
@@ -198,6 +206,13 @@ def main():
         c = inside(w0, w1)
         if c is None:
             continue
+        if rows:
+            # With FrameLog the replay runs from its first row, as the mean offset drifts by tens of ms over an hour,
+            # to the first showing of its last row's frame: the next frame is the last step's, already black, so
+            # repeats from there on are the end. App frame indices start again in another run, so search forward.
+            w0 = rows[0]["qpcSec"]
+            last_ai = int(rows[-1]["frame"]) - frame_offset(c, rows)
+            w1 = c[next(i for i in range(len(c)) if c[i]["vs"] >= w0 and c[i]["ai"] >= last_ai)]["vs"]
         windows = [(suffix, w0, rows)]
         if a.last_steps and rows:
             start = meta["recordedFrameCount"] - a.last_steps * meta["replayFrameStep"]

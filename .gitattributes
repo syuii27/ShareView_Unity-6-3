@@ -2,6 +2,8 @@
 * text=auto
 .gitattributes text eol=lf
 .gitignore text eol=lf
+# cmd.exe misreads labels and goto in LF-only batch files.
+*.cmd text eol=crlf
 
 # Unity text assets should remain diffable/mergeable.
 *.cs text eol=lf

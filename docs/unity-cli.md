@@ -12,7 +12,7 @@
 unity command：列分组；unity command <分组>：列组内命令。
 unity command editor status：compiling、playMode 字段用于轮询。
 unity command console status：compilationFailed 字段；unity command console get --level error --tail 10。
-unity command script recompile，再轮询 unity command script recompile_status，结果为 idle、triggered、compiling、completed 或 up_to_date，没有脚本改动时直接 up_to_date。completed 不代表通过，有错误时带 N error。编辑器不在前台也能发现脚本改动。
+unity command script recompile，再轮询 unity command script recompile_status，结果为 idle、triggered、compiling、completed 或 up_to_date（无脚本改动）。completed 不代表通过，有错误时带 N error。编辑器不在前台也能发现脚本改动。
 unity command editor.playmode start 与 stop，进入约 9 秒。
 unity command capture game_view --max_resolution 960 --json：PNG 在 base64 字段，加 --source camera --camera "Sub Camera" 渲染指定相机，提示层要用 "Main Camera" 拍。不用 save_path，它按 Assets 解析，文件会被当作资产导入。
 unity command script eval_file --file <绝对路径>.cs：代码放在项目之外，写成方法体，用 return 返回，结果在 result 字段，编译错误在 diagnostics 字段。代码里有字符串时不用 script eval，PowerShell 5.1 会弄乱引号。
@@ -21,10 +21,10 @@ unity command diagnostics get_performance：帧时间、draw call 与内存。
 
 ## 用 eval 驱动 Local Replay
 进入：调 VRCanvasHUD 的 ButtonLocalReplay()，约 1 秒完成，它的 hostCamera 字段就是主实例。
-切换：给 VRHostCameraControl 的私有字段 mask、dropdownfps 设 value，处理与界面操作相同，索引见 docs/architecture.md。
-播放：PlaytheRecord()；IsReplayPlaying 表示是否在播，私有字段 index 为当前帧号。
+切换：给 VRHostCameraControl 的私有字段 mask、dropdownfps 设 value（同当前值不触发），处理与界面操作相同，索引见 docs/architecture.md。
+播放：PlaytheRecord()；IsReplayPlaying 表示是否在播，变 false 两帧后才存日志；私有字段 index 为当前帧号。
 逐帧取样：迭代器本地函数交给 hostCamera.StartCoroutine，用 AppDomain.CurrentDomain.SetData 存结果。把 index 设为帧数减 3 可快速到结尾，这样的日志只作测试。
-runtime simulate_key 返回成功但应用没反应，用上面的方法调用。
+simulate_key 返回成功但应用无反应，用上面的方法。
 模拟摇杆：AddDevice("XRSimulatedController")，设 usage，QueueDeltaStateEvent，不经 InputDevices。
 
 ## 注意
