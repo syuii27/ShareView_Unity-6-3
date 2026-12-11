@@ -19,3 +19,6 @@ OculusMirror.exe 长开时各占约 30 GB 提交内存，曾使编辑器内存�
 MotionCueDebug.cs 里段落默认值的注释仍写 13FPS，回放默认已是 12FPS。
 录制 2 的包里日志的 recordIndex、recordLabel 与文件名仍为 0、Record 1、Rec1，要按 sampleCount（3776、3443）或包分辨。
 SessionMeta 的 endTimeUtc 与 durationSeconds 在写完 PaPos、PaRot、PaFrameIndex 后才取，含最后一步后的两帧与保存时间，完整一段约多 0.33 秒加两帧。
+Tools/frame-report.py 的 cpu-main 归因在主线程超过一个周期时成立，但主线程时间含等帧节拍，约一半的帧都超过，renderScale 1.2 至 1.3 时丢帧几乎都被归为 cpu-main，不能据此定因。
+renderScale 大于 1 的丢帧未处理。每段按 B 以外丢帧 NoMask/StarLine：1 为 0/0，1.2 为 15/13，1.25 为 18/12，1.3 为 12/19，关部分后台程序重测 1.3 的 NoMask 为 26，1 加像素密度 1.2（每眼 2480×2720）为 19/20；每步仍 6 帧，少数隔帧连掉。孤立丢帧大多来自 NVIDIA Display Container LS 服务的一个线程：它随十几个后台程序约每 1.01 秒被同一次定时器唤醒，做一串查询适配器与驱动私有调用，历时 3 至 5 ms；若在合成器取帧后 0.5 至 0.95 ms 开始，下一帧 GPU 工作晚约 4 ms 开始，提交到完成 9.7 至 14.1 ms（平时约 7 ms），赶不上取帧；renderScale 1 每帧约 4.4 ms 来得及（推断）。同一周期使合成器 Present 偶尔晚 0.4 至 2.5 ms，renderScale 1、USB、Air Link 下都有，实验电脑周期 1.007 至 1.009 秒。停掉该服务后 1.2 的 NoMask 丢帧降到 3，合成器晚到由 24 至 55 降到 7，仍未达验收；其余一次伴随 Claude 桌面应用查询显卡，余下未查。依据为与 telemetry 对齐的 wpr 跟踪（空闲、1.2 回放）与停服务后一段，各一次，其间电脑似乎重启过；原始数据在仓库外 ShareViewBuilds 的 rs-1.2，跟踪未保留。
+docs/frame-rate.md 写 Link 应用提示本机驱动会卡顿、建议回退到 591.86 或更早，与 Meta 帮助页不符：595.71 至 621.13 有画面冻结问题，本机 621.14 为修复版；未在 Link 应用里再核对。
